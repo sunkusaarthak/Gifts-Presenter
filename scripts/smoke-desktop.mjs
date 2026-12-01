@@ -235,7 +235,12 @@ try {
   await waitFor('the live audience window to close', async () => !(await findWindow('?window=output')));
   console.log('Desktop smoke test passed: playback and lyrics, draft protection, window ownership, concurrent saves, and invalid backup rejection.');
 } finally {
-  app.kill();
-  await exited;
+  if (app.exitCode === null && app.signalCode === null) {
+    app.kill('SIGKILL');
+  }
+  const ac = new AbortController();
+  await Promise.race([exited, delay(5_000, undefined, { signal: ac.signal }).catch(() => {})]);
+  ac.abort();
+  app.stderr?.destroy();
   await rm(profile, { recursive: true, force: true, maxRetries: 5 });
 }
