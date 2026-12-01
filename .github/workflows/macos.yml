@@ -89,7 +89,7 @@ jobs:
             app="$test_dir/$format/Gifts Presenter.app"
             executable="$app/Contents/MacOS/Gifts Presenter"
             test -x "$executable"
-            lipo -verify_arch "$native_arch" "$executable"
+            lipo "$executable" -verify_arch "$native_arch"
             if [[ "$VERIFY_SIGNATURE" == true ]]; then
               codesign --verify --deep --strict --verbose=2 "$app"
               xcrun stapler validate "$app"
