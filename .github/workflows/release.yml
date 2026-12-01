@@ -57,7 +57,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/macos.yml
     with:
-      signed: true
+      signed: false
     secrets:
       CSC_LINK: ${{ secrets.CSC_LINK }}
       CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
