@@ -12,6 +12,7 @@ import { DEFAULT_STYLE_CONFIG } from '../shared/types';
 import type { CreateSongInput } from '../../electron/preload';
 
 export type ConsoleMode = 'studio' | 'stage';
+type SyncDraft = { lines: SyncedLine[]; rawLyrics: string };
 
 interface PresenterState {
   songs: SongPackage[];
@@ -31,6 +32,10 @@ interface PresenterState {
   pendingZip: { filePath: string; fileName: string } | null;
   newProjectModalOpen: boolean;
   closeWindowModalOpen: boolean;
+  syncDrafts: Record<string, SyncDraft>;
+  saveErrors: Record<string, string>;
+  setSyncDraft: (songId: string, draft: SyncDraft | null) => void;
+  saveSyncDraft: (songId: string) => Promise<void>;
 
   initialize: () => Promise<() => void>;
   setMode: (mode: ConsoleMode) => void;
@@ -42,7 +47,6 @@ interface PresenterState {
   deleteSong: (songId: string) => Promise<void>;
   reorderSongs: (orderedIds: string[]) => Promise<void>;
   moveSong: (songId: string, direction: 'up' | 'down') => Promise<void>;
-  updateSyncedLines: (lines: SyncedLine[], rawLyrics?: string) => Promise<void>;
   updateStyleConfig: (patch: Partial<StyleConfig>) => Promise<void>;
   applyStyleConfigToAllSongs: (options?: { includeOffset?: boolean }) => Promise<number>;
   updateGlobalOffset: (offsetSeconds: number) => Promise<void>;
@@ -76,7 +80,8 @@ interface PresenterState {
 }
 
 let toastTimer: number | null = null;
-let saveDebounceTimer: number | null = null;
+const draftStorageKey = 'gifts-presenter-sync-drafts-v1';
+let persistDrafts = false;
 
 export const usePresenterStore = create<PresenterState>((set, get) => ({
   songs: [],
@@ -101,6 +106,31 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
   pendingZip: null,
   newProjectModalOpen: false,
   closeWindowModalOpen: false,
+  syncDrafts: {},
+  saveErrors: {},
+
+  setSyncDraft: (songId, draft) => {
+    const syncDrafts = { ...get().syncDrafts };
+    if (draft) syncDrafts[songId] = draft;
+    else delete syncDrafts[songId];
+    set({ syncDrafts });
+    if (persistDrafts) {
+      try {
+        localStorage.setItem(draftStorageKey, JSON.stringify(syncDrafts));
+      } catch {
+        get().showToast('Draft recovery could not be written. Save the song before closing.', 'error');
+      }
+    }
+  },
+
+  saveSyncDraft: async (songId) => {
+    const draft = get().syncDrafts[songId];
+    const song = get().songs.find((item) => item.id === songId);
+    if (!song || !draft) return;
+    const syncedLines = normalizeSyncedLines(draft.lines, song.duration || undefined);
+    await get().saveSong({ ...song, syncedLines, rawLyrics: draft.rawLyrics });
+    if (get().syncDrafts[songId] === draft) get().setSyncDraft(songId, null);
+  },
 
   setPendingZip: (zip) => set({ pendingZip: zip }),
   setNewProjectModalOpen: (open) => set({ newProjectModalOpen: open }),
@@ -164,12 +194,17 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
   newProject: async () => {
     try {
       await window.satsangAPI.newProject();
+      if (persistDrafts) {
+        try { localStorage.removeItem(draftStorageKey); } catch { /* Old drafts are filtered by song ID. */ }
+      }
       set({
         songs: [],
         activeSongId: null,
         isPlaying: false,
         currentTime: 0,
         activeLineIndex: -1,
+        syncDrafts: {},
+        saveErrors: {},
       });
       get().showToast('Started new blank project.', 'success');
     } catch (err) {
@@ -213,12 +248,25 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
   initialize: async () => {
     set({ isLoading: true });
     try {
-      const [songs, displays, assets, settings] = await Promise.all([
+      const [songs, displays, assets, settings, platform] = await Promise.all([
         window.satsangAPI.listSongs(),
         window.satsangAPI.getDisplays(),
         window.satsangAPI.listAssets(),
         window.satsangAPI.getSettings(),
+        window.satsangAPI.getPlatformInfo(),
       ]);
+      persistDrafts = !platform.temporaryWorkspace;
+      let syncDrafts = {};
+      if (persistDrafts) {
+        try {
+          const saved = JSON.parse(localStorage.getItem(draftStorageKey) ?? '{}') as Record<string, SyncDraft>;
+          syncDrafts = Object.fromEntries(songs.flatMap(({ id }) => (
+            Array.isArray(saved?.[id]?.lines) && typeof saved[id].rawLyrics === 'string' ? [[id, saved[id]]] : []
+          )));
+        } catch {
+          get().showToast('Could not recover the saved timing drafts.', 'error');
+        }
+      }
 
       set({
         songs,
@@ -226,6 +274,7 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
         displays,
         assets,
         settings,
+        syncDrafts,
         isLoading: false,
       });
     } catch (err) {
@@ -234,7 +283,10 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
     }
 
     const unsubDisplays = window.satsangAPI.onDisplaysChanged((displays) => {
-      set({ displays });
+      set((state) => ({
+        displays,
+        isPreviewFallback: state.isPresenting && displays.every((display) => display.isPrimary),
+      }));
     });
 
     const unsubClosed = window.satsangAPI.onPresentationClosed(() => {
@@ -257,12 +309,7 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
     };
   },
 
-  setMode: (mode) => {
-    if (mode === 'stage') {
-      get().flushSaveActiveSong(false).catch(() => {});
-    }
-    set({ mode });
-  },
+  setMode: (mode) => set({ mode }),
 
   selectSong: (songId) => {
     set({
@@ -300,25 +347,32 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
   },
 
   saveSong: async (song) => {
-    const saved = await window.satsangAPI.saveSong(song);
-    set((s) => ({
-      songs: s.songs.map((item) => (item.id === saved.id ? saved : item)),
-    }));
-    return saved;
+    const previous = get().songs.find((item) => item.id === song.id);
+    set((state) => ({ songs: state.songs.map((item) => item.id === song.id ? song : item) }));
+    try {
+      const saved = await window.satsangAPI.saveSong(song);
+      set((state) => {
+        const current = state.songs.find((item) => item.id === song.id);
+        if (current !== song) return state;
+        const saveErrors = { ...state.saveErrors };
+        delete saveErrors[song.id];
+        return { songs: state.songs.map((item) => item === current ? saved : item), saveErrors };
+      });
+      return saved;
+    } catch (err) {
+      set((state) => ({
+        songs: state.songs.map((item) => item === song && previous ? previous : item),
+        saveErrors: { ...state.saveErrors, [song.id]: (err as Error).message },
+      }));
+      throw err;
+    }
   },
 
   flushSaveActiveSong: async (showConfirmation = false) => {
-    if (saveDebounceTimer !== null) {
-      window.clearTimeout(saveDebounceTimer);
-      saveDebounceTimer = null;
-    }
     const { songs, activeSongId } = get();
     const active = songs.find((s) => s.id === activeSongId);
     if (!active) return;
-    const saved = await window.satsangAPI.saveSong(active);
-    set((s) => ({
-      songs: s.songs.map((item) => (item.id === saved.id ? saved : item)),
-    }));
+    const saved = await get().saveSong(active);
     if (showConfirmation) {
       get().showToast(`Saved all timing & stage config for "${saved.title}".`, 'success');
     }
@@ -326,6 +380,7 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
 
   deleteSong: async (songId) => {
     await window.satsangAPI.deleteSong(songId);
+    get().setSyncDraft(songId, null);
     set((s) => {
       const remaining = s.songs.filter((item) => item.id !== songId);
       const nextActive =
@@ -378,29 +433,6 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
     await reorderSongs(newSongs.map((s) => s.id));
   },
 
-  updateSyncedLines: async (lines, rawLyrics) => {
-    const { songs, activeSongId } = get();
-    const active = songs.find((s) => s.id === activeSongId);
-    if (!active) return;
-
-    const normalized = normalizeSyncedLines(lines, active.duration || undefined);
-    const updated: SongPackage = {
-      ...active,
-      rawLyrics: rawLyrics ?? normalized.map((l) => l.text).join('\n'),
-      syncedLines: normalized,
-    };
-
-    set((s) => ({
-      songs: s.songs.map((item) => (item.id === updated.id ? updated : item)),
-    }));
-
-    if (saveDebounceTimer !== null) window.clearTimeout(saveDebounceTimer);
-    saveDebounceTimer = window.setTimeout(() => {
-      window.satsangAPI.saveSong(updated).catch(() => {});
-      saveDebounceTimer = null;
-    }, 180);
-  },
-
   updateStyleConfig: async (patch) => {
     const { songs, activeSongId } = get();
     const active = songs.find((s) => s.id === activeSongId);
@@ -418,14 +450,10 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
     set((s) => ({
       songs: s.songs.map((item) => (item.id === updated.id ? updated : item)),
     }));
-    await window.satsangAPI.saveSong(updated);
+    await get().saveSong(updated).catch(() => {});
   },
 
   applyStyleConfigToAllSongs: async (options) => {
-    if (saveDebounceTimer !== null) {
-      window.clearTimeout(saveDebounceTimer);
-      saveDebounceTimer = null;
-    }
 
     const { songs, activeSongId } = get();
     const active = songs.find((s) => s.id === activeSongId);
@@ -448,7 +476,7 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
     set({ songs: updatedSongs });
 
     try {
-      await Promise.all(updatedSongs.map((s) => window.satsangAPI.saveSong(s)));
+      await Promise.all(updatedSongs.map((song) => get().saveSong(song)));
       get().showToast(
         `Applied stage look to all ${songs.length} songs successfully!`,
         'success'
@@ -473,7 +501,7 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
     set((s) => ({
       songs: s.songs.map((item) => (item.id === updated.id ? updated : item)),
     }));
-    await window.satsangAPI.saveSong(updated);
+    await get().saveSong(updated).catch(() => {});
   },
 
   importBundle: async () => {

@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, realpath, rename, rmdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import JSZip from 'jszip';
+
+const [executable, ...appArgs] = process.argv.slice(2);
+assert(executable, 'Pass the packaged application executable');
+const profile = await mkdtemp(join(tmpdir(), 'gifts-desktop-smoke-'));
+const app = spawn(resolve(executable), [
+  ...appArgs,
+  `--user-data-dir=${profile}`,
+  '--remote-debugging-port=0',
+  '--enable-logging=stderr',
+], { stdio: ['ignore', 'inherit', 'pipe'] });
+
+const exited = new Promise((resolve) => app.once('close', resolve));
+let launchError;
+let logs = '';
+app.on('error', (error) => { launchError = error; });
+app.stderr.setEncoding('utf8').on('data', (chunk) => {
+  process.stderr.write(chunk);
+  logs += chunk;
+});
+
+async function waitFor(label, check) {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (launchError) throw launchError;
+    assert(app.exitCode === null && app.signalCode === null,
+      `Application exited while waiting for ${label} (code ${app.exitCode}, signal ${app.signalCode})`);
+    const result = await check();
+    if (result) return result;
+    await delay(200);
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+function evaluate(target, expression) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    const timeout = setTimeout(() => finish(new Error(`Renderer command timed out: ${expression}`)), 15_000);
+    function finish(error, value) {
+      clearTimeout(timeout);
+      socket.close();
+      if (error) reject(error);
+      else resolve(value);
+    }
+    socket.addEventListener('open', () => socket.send(JSON.stringify({
+      id: 1,
+      method: 'Runtime.evaluate',
+      params: { expression, awaitPromise: true, returnByValue: true, userGesture: true },
+    })), { once: true });
+    socket.addEventListener('error', () => finish(new Error('Could not connect to the application renderer')), { once: true });
+    socket.addEventListener('message', ({ data }) => {
+      const response = JSON.parse(data);
+      if (response.id !== 1) return;
+      const exception = response.result?.exceptionDetails;
+      const failure = response.error?.message ?? exception?.exception?.description ?? exception?.text;
+      finish(failure ? new Error(failure) : null, response.result?.result?.value);
+    });
+  });
+}
+
+try {
+  const endpoint = await waitFor('Chromium debugging to start', () => (
+    logs.match(/DevTools listening on ws:\/\/(127\.0\.0\.1:\d+)\//)?.[1]
+  ));
+  async function findWindow(search, excludeId) {
+    const response = await fetch(`http://${endpoint}/json/list`, { signal: AbortSignal.timeout(5_000) });
+    const targets = await response.json();
+    return targets.find((target) => {
+      const url = new URL(target.url);
+      return target.id !== excludeId && target.webSocketDebuggerUrl && target.type === 'page' && url.protocol === 'file:' &&
+        url.pathname.endsWith('/dist/index.html') && url.search === search;
+    });
+  }
+
+  const editor = await waitFor('the main window', () => findWindow(''));
+  const info = await waitFor('the main UI and preload bridge', () => evaluate(editor, `
+    document.querySelector('img[alt="Gifts Presenter Logo"]') && window.satsangAPI?.getPlatformInfo()
+  `));
+  assert.equal(info.platform, process.platform);
+  assert.equal(info.powerSaveActive, true);
+  assert.equal(await realpath(info.userDataDir), await realpath(join(profile, 'satsang-presenter')));
+  assert.deepEqual(await evaluate(editor, 'window.satsangAPI.listSongs()'), []);
+
+  await evaluate(editor, `document.querySelector('button[title="Expand Song Library (Ctrl+B)"]')?.click()`);
+  await waitFor('the Load Demo control', () => evaluate(editor, `
+    (() => {
+      const button = document.querySelector('button[title="Load sample demo bhajan package (.zip)"]');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()
+  `));
+  const song = await waitFor('a demo song to be imported', () => evaluate(editor, `
+    window.satsangAPI.listSongs().then((songs) => songs[0])
+  `));
+  await waitFor('the demo song in the library', () => evaluate(editor, `
+    document.body?.innerText.includes(${JSON.stringify(song.title)})
+  `));
+  const audioPath = song.audioPath.split('/').map(encodeURIComponent).join('/');
+  const audioUrl = `satsang-media://local/${audioPath}`;
+  const duration = await evaluate(editor, `
+    (async () => {
+      const response = await fetch(${JSON.stringify(audioUrl)});
+      if (!response.ok) throw new Error('Demo audio request failed: ' + response.status);
+      const audio = new AudioContext();
+      try {
+        const decoded = await audio.decodeAudioData(await response.arrayBuffer());
+        return decoded.duration;
+      } finally {
+        await audio.close();
+      }
+    })()
+  `);
+  assert(duration > 0, 'Bundled demo audio should decode');
+
+  const originalSongs = await evaluate(editor, 'window.satsangAPI.listSongs()');
+  const invalidBackup = new JSZip();
+  invalidBackup.file('project.json', JSON.stringify({ songs: [{ ...song, audioPath: 'missing.mp3' }] }));
+  const invalidBackupPath = join(profile, 'invalid-backup.zip');
+  await writeFile(invalidBackupPath, await invalidBackup.generateAsync({ type: 'nodebuffer' }));
+  await assert.rejects(evaluate(editor, `window.satsangAPI.importProject(${JSON.stringify(invalidBackupPath)})`), /missing audio/);
+  assert.deepEqual(await evaluate(editor, 'window.satsangAPI.listSongs()'), originalSongs);
+
+  await evaluate(editor, `Promise.all([
+    window.satsangAPI.saveSong(${JSON.stringify({ ...song, globalOffsetSeconds: -2 })}),
+    window.satsangAPI.saveSong(${JSON.stringify({ ...song, globalOffsetSeconds: 2 })})
+  ])`);
+  const updatedSong = await evaluate(editor, `window.satsangAPI.listSongs().then((songs) => songs.find((song) => song.id === ${JSON.stringify(song.id)}))`);
+  assert.equal(updatedSong.globalOffsetSeconds, 2);
+
+  const marker = 'Gifts Presenter smoke-test lyrics';
+  const payload = {
+    isPresenting: true,
+    isBlank: false,
+    isMusicInterlude: false,
+    isPreviewFallback: false,
+    songId: song.id,
+    songTitle: song.title,
+    styleConfig: song.styleConfig,
+    activeLine: { id: 'smoke-line', index: 0, startTime: 0, endTime: 10, text: marker },
+  };
+  const displays = await evaluate(editor, 'window.satsangAPI.getDisplays()');
+  assert(displays.length > 0, 'Electron could not find the runner display');
+  const presentation = await evaluate(editor, `window.satsangAPI.startPresentation(${JSON.stringify(payload)})`);
+  assert.equal(presentation.isPreviewFallback, displays.every((display) => display.isPrimary));
+  const audience = await waitFor('the audience window', () => findWindow('?window=output'));
+  await waitFor('the lyric on the audience output', () => evaluate(audience, `
+    document.body?.innerText.includes(${JSON.stringify(marker)})
+  `));
+  const nextLine = 'Gifts Presenter smoke-test next line';
+  const nextPayload = { ...payload, activeLine: { ...payload.activeLine, text: nextLine } };
+  await evaluate(editor, `window.satsangAPI.syncPresentation(${JSON.stringify(nextPayload)})`);
+  await waitFor('the next lyric on the audience output', () => evaluate(audience, `
+    document.body?.innerText.includes(${JSON.stringify(nextLine)})
+  `));
+  const updated = await evaluate(audience, 'window.satsangAPI.getLatestPresentation()');
+  assert.equal(updated.isPreviewFallback, presentation.isPreviewFallback);
+
+  await evaluate(editor, 'window.satsangAPI.openNewWindow()');
+  const otherProject = await waitFor('a second project window', () => findWindow('', editor.id));
+  await waitFor('the second window preload', () => evaluate(otherProject, 'Boolean(window.satsangAPI)'));
+  await assert.rejects(evaluate(otherProject, `window.satsangAPI.startPresentation(${JSON.stringify(payload)})`), /another project window/);
+  await assert.rejects(evaluate(otherProject, 'window.satsangAPI.stopPresentation()'), /its project window/);
+  await evaluate(otherProject, `window.satsangAPI.syncPresentation(${JSON.stringify(payload)})`);
+  assert.equal((await evaluate(otherProject, 'window.satsangAPI.getLatestPresentation()')).activeLine.text, nextLine);
+  await evaluate(editor, 'window.satsangAPI.stopPresentation()');
+  await waitFor('the audience window to close', async () => !(await findWindow('?window=output')));
+
+  async function clickButton(label) {
+    await waitFor(`the ${label} button`, () => evaluate(editor, `
+      (() => {
+        const button = [...document.querySelectorAll('button')].find((item) =>
+          !item.disabled && item.textContent.trim().replace(/\\s+/g, ' ').includes(${JSON.stringify(label)}));
+        if (!button) return false;
+        button.click();
+        return true;
+      })()
+    `));
+  }
+
+  await clickButton('Raw Lyrics Studio');
+  await waitFor('the raw lyrics editor', () => evaluate(editor, `
+    (() => {
+      const field = document.querySelector('textarea');
+      if (!field) return false;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, 'Unverified smoke lyric');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()
+  `));
+  await clickButton('Apply 1 Lines to Timeline');
+  const drafts = await evaluate(editor, `JSON.parse(localStorage.getItem('gifts-presenter-sync-drafts-v1'))`);
+  const [draftSongId] = Object.keys(drafts);
+  assert.equal(drafts[draftSongId].rawLyrics, 'Unverified smoke lyric');
+  await clickButton('Stage Console');
+  await clickButton('Sync Studio');
+  await clickButton('Start Presentation');
+  await waitFor('the timing draft choice', () => evaluate(editor, `document.body.innerText.includes('Use your timing draft?')`));
+  const songFile = join(info.userDataDir, 'songs', draftSongId, 'song.json');
+  const originalSongFile = `${songFile}.smoke-original`;
+  await rename(songFile, originalSongFile);
+  try {
+    await mkdir(songFile);
+    await clickButton('Save draft and present');
+    await waitFor('the save failure notice', () => evaluate(editor, `document.body.innerText.includes('Song save failed.')`));
+    assert.equal(await findWindow('?window=output'), undefined);
+    assert.deepEqual(await evaluate(editor, `JSON.parse(localStorage.getItem('gifts-presenter-sync-drafts-v1'))`), drafts);
+  } finally {
+    await rmdir(songFile).catch(() => {});
+    await rename(originalSongFile, songFile);
+  }
+  await clickButton('Use saved timings');
+  const live = await waitFor('the live audience window', () => findWindow('?window=output'));
+  await clickButton('Reduce stage effects');
+  await waitFor('reduced effects on the audience output', () => evaluate(live, `
+    window.satsangAPI?.getLatestPresentation().then((state) => state?.styleConfig.musicAnimation === 'none')
+  `));
+  await clickButton('Restore stage effects');
+  await clickButton('Replay (R)');
+  await waitFor('the saved lyric during audio playback', () => evaluate(live, `
+    window.satsangAPI?.getLatestPresentation().then((state) =>
+      state?.isPlaying && state.activeLine?.text && state.activeLine.text !== 'Unverified smoke lyric')
+  `));
+  await clickButton('PAUSE (Space)');
+  await waitFor('the paused playback state', () => evaluate(live, `
+    window.satsangAPI.getLatestPresentation().then((state) => state?.isPlaying === false)
+  `));
+  await clickButton('Stop Presentation');
+  await waitFor('the live audience window to close', async () => !(await findWindow('?window=output')));
+  console.log('Desktop smoke test passed: playback and lyrics, draft protection, window ownership, concurrent saves, and invalid backup rejection.');
+} finally {
+  app.kill();
+  await exited;
+  await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+}

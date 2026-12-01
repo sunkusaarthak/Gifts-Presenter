@@ -1,0 +1,108 @@
+name: Verify macOS packages
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      signed:
+        type: boolean
+        default: false
+    secrets:
+      CSC_LINK:
+        required: false
+      CSC_KEY_PASSWORD:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  mac-package:
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    env:
+      MAC_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      - name: Package CI build
+        if: ${{ !inputs.signed }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx --no-install electron-builder --mac dmg zip --"$MAC_ARCH" --publish never
+
+      - name: Sign and notarize release build
+        if: ${{ inputs.signed }}
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          : "${CSC_LINK:?Set the Developer ID Application certificate secret}"
+          : "${APPLE_ID:?Set the Apple ID secret}"
+          : "${APPLE_APP_SPECIFIC_PASSWORD:?Set the Apple app-specific password secret}"
+          : "${APPLE_TEAM_ID:?Set the Apple Developer team ID secret}"
+          npx --no-install electron-builder --mac dmg zip --"$MAC_ARCH" --publish never -c.forceCodeSigning=true
+
+      - name: Verify and launch the packaged apps
+        env:
+          VERIFY_SIGNATURE: ${{ inputs.signed || false }}
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          archive="release/Gifts-Presenter-$version-$MAC_ARCH"
+          test_dir=$(mktemp -d "$RUNNER_TEMP/gifts-package.XXXXXX")
+          mkdir "$test_dir/zip" "$test_dir/dmg"
+          ditto -x -k "$archive.zip" "$test_dir/zip"
+          hdiutil attach "$archive.dmg" -readonly -nobrowse -mountpoint "$test_dir/dmg"
+          trap 'hdiutil detach "$test_dir/dmg"' EXIT
+          native_arch=$MAC_ARCH
+          if [[ "$native_arch" == x64 ]]; then native_arch=x86_64; fi
+          test "$(uname -m)" = "$native_arch"
+          for format in zip dmg; do
+            app="$test_dir/$format/Gifts Presenter.app"
+            executable="$app/Contents/MacOS/Gifts Presenter"
+            test -x "$executable"
+            lipo -verify_arch "$native_arch" "$executable"
+            if [[ "$VERIFY_SIGNATURE" == true ]]; then
+              codesign --verify --deep --strict --verbose=2 "$app"
+              xcrun stapler validate "$app"
+              spctl --assess --type execute --verbose "$app"
+            fi
+            node scripts/smoke-desktop.mjs "$executable"
+          done
+
+      - name: Upload verified Mac packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-release-${{ matrix.arch }}
+          path: |
+            release/Gifts-Presenter-*-${{ matrix.arch }}.dmg
+            release/Gifts-Presenter-*-${{ matrix.arch }}.zip
+          if-no-files-found: error

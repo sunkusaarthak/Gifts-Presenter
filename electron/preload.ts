@@ -88,7 +88,7 @@ export interface SatsangAPI {
   }) => Promise<AlignedWord[]>;
 
   // Info
-  getPlatformInfo: () => Promise<{ platform: string; userDataDir: string; powerSaveActive: boolean }>;
+  getPlatformInfo: () => Promise<{ platform: string; userDataDir: string; powerSaveActive: boolean; temporaryWorkspace: boolean }>;
 
   // Whole Application UI Zoom
   setZoomFactor: (factor: number) => void;

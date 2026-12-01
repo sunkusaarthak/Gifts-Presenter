@@ -24,8 +24,6 @@ export const MusicInterludeAnimation: React.FC<MusicInterludeAnimationProps> = R
   containerWidth,
   scaleFactor = 1.0,
 }) => {
-  if (variant === 'none') return null;
-
   const containerRef = useRef<HTMLDivElement>(null);
 
   const u = isPreview ? 'cqw' : 'vw';
@@ -38,7 +36,7 @@ export const MusicInterludeAnimation: React.FC<MusicInterludeAnimationProps> = R
   };
 
   useEffect(() => {
-    if (variant === 'sacred-waves') return;
+    if (variant === 'sacred-waves' || variant === 'none') return;
 
     let animId: number;
 
@@ -69,6 +67,8 @@ export const MusicInterludeAnimation: React.FC<MusicInterludeAnimationProps> = R
     animId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(animId);
   }, [variant]);
+
+  if (variant === 'none') return null;
 
   if (variant === 'sacred-waves') {
     const waveWidth = scale(28);

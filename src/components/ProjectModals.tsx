@@ -134,9 +134,16 @@ export const NewProjectConfirmModal: React.FC = () => {
   if (!newProjectModalOpen) return null;
 
   const handleSaveAndNew = async () => {
-    setNewProjectModalOpen(false);
-    await exportProject();
-    await newProject();
+    try {
+      const state = usePresenterStore.getState();
+      for (const songId of Object.keys(state.syncDrafts)) await state.saveSyncDraft(songId);
+      const result = await exportProject();
+      if (result.canceled) return;
+      setNewProjectModalOpen(false);
+      await newProject();
+    } catch (err) {
+      usePresenterStore.getState().showToast(`Could not save timing drafts: ${(err as Error).message}`, 'error');
+    }
   };
 
   const handleStartBlank = async () => {
@@ -271,12 +278,16 @@ export const CloseWindowConfirmModal: React.FC = () => {
   const handleSaveAndExit = async () => {
     setIsSaving(true);
     try {
+      const state = usePresenterStore.getState();
+      for (const songId of Object.keys(state.syncDrafts)) await state.saveSyncDraft(songId);
       await flushSaveActiveSong(false);
       const res = await exportProject();
       if (!res.canceled) {
         setCloseWindowModalOpen(false);
         await confirmCloseWindow();
       }
+    } catch (err) {
+      usePresenterStore.getState().showToast(`Could not save project: ${(err as Error).message}`, 'error');
     } finally {
       setIsSaving(false);
     }

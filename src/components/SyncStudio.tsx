@@ -43,12 +43,13 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { normalizeSyncedLines, resolveStageDisplayState } from '../shared/binarySearch';
+import { normalizeSyncedLines, resolveStageDisplayState, toLyricTime } from '../shared/binarySearch';
 import { reconcileSyncedLinesWithRawLyrics } from '../shared/reconcileLyrics';
 import { parseLrc, serializeLrc, serializeSrt, serializeVtt, splitRawLyrics } from '../shared/lrc';
 import {
   DEFAULT_STYLE_CONFIG,
   toMediaUrl,
+  type StyleConfig,
   type SyncedLine,
 } from '../shared/types';
 import { usePresenterStore } from '../store/usePresenterStore';
@@ -56,6 +57,7 @@ import { useUIStore } from '../store/useUIStore';
 import appLogo from '../assets/logo.webp';
 import {
   analyzeSongAudio,
+  getCachedAudioAnalysis,
   runOfflineVocalOnsetAlignment,
   type AnalyzedAudioData,
 } from '../utils/waveformAnalysis';
@@ -148,7 +150,8 @@ interface SyncStudioProps {
 export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
   const songs = usePresenterStore((s) => s.songs);
   const activeSongId = usePresenterStore((s) => s.activeSongId);
-  const updateSyncedLines = usePresenterStore((s) => s.updateSyncedLines);
+  const setSyncDraft = usePresenterStore((s) => s.setSyncDraft);
+  const saveSyncDraft = usePresenterStore((s) => s.saveSyncDraft);
   const saveSong = usePresenterStore((s) => s.saveSong);
   const flushSaveActiveSong = usePresenterStore((s) => s.flushSaveActiveSong);
   const setMode = usePresenterStore((s) => s.setMode);
@@ -215,6 +218,8 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
   const [showExportMenu, setShowExportMenu] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const [rawDraft, setRawDraft] = useState('');
+  const rawDraftRef = useRef(rawDraft);
+  rawDraftRef.current = rawDraft;
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
 
   // Safe "Look, Verify & Then Edit" Working Draft Buffer
@@ -275,6 +280,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
   const [isWhisperAligning, setIsWhisperAligning] = useState(false);
   const [whisperProgress, setWhisperProgress] = useState<WhisperProgressEvent | null>(null);
   const whisperAbortControllerRef = useRef<AbortController | null>(null);
+  const alignmentSessionRef = useRef(0);
 
   const activeSongRef = useRef(activeSong);
   activeSongRef.current = activeSong;
@@ -295,13 +301,15 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
   // Initialize draft buffer when active song changes
   useEffect(() => {
     if (activeSong) {
-      const fresh = activeSong.syncedLines.map((l) => ({ ...l }));
+      const recovered = usePresenterStore.getState().syncDrafts[activeSong.id];
+      const fresh = (recovered?.lines ?? activeSong.syncedLines).map((l) => ({ ...l }));
       setDraftLines(fresh);
       draftLinesRef.current = fresh;
       liveLinesRef.current = fresh;
       setIsEditingUnlocked(true);
       isEditingUnlockedRef.current = true;
-      setRawDraft(activeSong.rawLyrics);
+      rawDraftRef.current = recovered?.rawLyrics ?? activeSong.rawLyrics;
+      setRawDraft(rawDraftRef.current);
       setTapMode(true);
       setTapIndex(0);
       setIsHolding(false);
@@ -311,9 +319,15 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
     }
   }, [activeSong?.id]);
 
+  useEffect(() => () => {
+    alignmentSessionRef.current++;
+    whisperAbortControllerRef.current?.abort();
+  }, [activeSong?.id]);
+
   // Track if current working draft has uncommitted edits compared to saved song package
   const isDirty = useMemo(() => {
     if (!activeSong) return false;
+    if (rawDraft !== activeSong.rawLyrics) return true;
     if (draftLines.length !== activeSong.syncedLines.length) return true;
     return draftLines.some((dl, idx) => {
       const sl = activeSong.syncedLines[idx];
@@ -325,22 +339,9 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
         dl.text !== sl.text
       );
     });
-  }, [activeSong, draftLines]);
+  }, [activeSong, draftLines, rawDraft]);
 
-  const isLineModified = useCallback(
-    (lineId: string) => {
-      if (!activeSong) return false;
-      const dl = draftLines.find((l) => l.id === lineId);
-      const sl = activeSong.syncedLines.find((l) => l.id === lineId);
-      if (!dl || !sl) return true;
-      return (
-        Math.abs(dl.startTime - sl.startTime) > 0.001 ||
-        Math.abs(dl.endTime - sl.endTime) > 0.001 ||
-        dl.text !== sl.text
-      );
-    },
-    [activeSong, draftLines],
-  );
+  const savedLinesById = useMemo(() => new Map(activeSong?.syncedLines.map((line) => [line.id, line])), [activeSong?.syncedLines]);
 
   // Pause WaveSurfer cleanly if operator hops to Stage Look & Config tab
   useEffect(() => {
@@ -448,14 +449,24 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
 
   // Update working draft and refresh regions (does NOT mutate backend store)
   const applyDraftLinesAndRefreshRegions = useCallback(
-    (lines: SyncedLine[]) => {
+    (lines: SyncedLine[], sourceLyrics?: string) => {
+      const previous = draftLinesRef.current;
+      const textChanged = previous.length !== lines.length ||
+        lines.some((line, index) => line.text !== previous[index]?.text);
+      const lyrics = sourceLyrics ?? (textChanged ? lines.map((line) => line.text).join('\n') : rawDraftRef.current);
+      if (lyrics !== rawDraftRef.current) {
+        rawDraftRef.current = lyrics;
+        setRawDraft(lyrics);
+      }
       draftLinesRef.current = lines;
       liveLinesRef.current = lines;
       setDraftLines(lines);
+      const song = activeSongRef.current;
+      if (song) setSyncDraft(song.id, { lines, rawLyrics: rawDraftRef.current });
       const dur = wsDuration || activeSongRef.current?.duration || undefined;
       syncRegionsToWaveform(normalizeSyncedLines(lines, dur));
     },
-    [syncRegionsToWaveform, wsDuration],
+    [setSyncDraft, syncRegionsToWaveform, wsDuration],
   );
 
   // Explicit Lock/Unlock Toggle
@@ -508,16 +519,23 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
     setDraftLines(restored);
     draftLinesRef.current = restored;
     liveLinesRef.current = restored;
+    rawDraftRef.current = activeSong.rawLyrics;
+    setRawDraft(activeSong.rawLyrics);
+    setSyncDraft(activeSong.id, null);
     syncRegionsToWaveform(restored);
     showToast('Reverted all unsaved edits to saved song timestamps.', 'info');
-  }, [activeSong, syncRegionsToWaveform, showToast]);
+  }, [activeSong, setSyncDraft, syncRegionsToWaveform, showToast]);
 
   // Save Verified Sync: Commit draft to store and flush to disk
   const handleSaveVerifiedSync = useCallback(async () => {
     if (!activeSong) return;
     liveLinesRef.current = draftLines;
-    await updateSyncedLines(draftLines);
-    await flushSaveActiveSong(true);
+    try {
+      await saveSyncDraft(activeSong.id);
+    } catch {
+      return;
+    }
+    if (activeSongRef.current?.id !== activeSong.id || draftLinesRef.current !== draftLines) return;
     setIsEditingUnlocked(false);
     isEditingUnlockedRef.current = false;
     const plugin = regionsPluginRef.current;
@@ -525,7 +543,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
       plugin.getRegions().forEach((r) => r.setOptions({ drag: false, resize: false }));
     }
     showToast('Verified sync timestamps saved to song package!', 'success');
-  }, [activeSong, draftLines, updateSyncedLines, flushSaveActiveSong, showToast]);
+  }, [activeSong, draftLines, saveSyncDraft, showToast]);
 
   // Interactive Resizers
   const handleWaveformResizeStart = (e: React.MouseEvent) => {
@@ -638,7 +656,9 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
     wsRef.current = ws;
 
     const audioUrl = toMediaUrl(activeSong.audioPath);
-    ws.load(audioUrl).catch((err) => {
+    const cached = getCachedAudioAnalysis(activeSong.audioPath);
+    const peaks = cached && (vocalBandpass ? cached.vocalPeaks : cached.rawPeaks);
+    ws.load(audioUrl, peaks ? [peaks] : undefined, cached?.duration).catch((err) => {
       if (!cancelled) {
         setIsTimelineLoading(false);
         showToast(`Waveform load error: ${(err as Error).message}`, 'error');
@@ -702,57 +722,59 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
       syncRegionsToWaveform(draftLinesRef.current);
     });
 
+    let lastAudienceLine: SyncedLine | null | undefined;
+    let lastAudienceStyle: StyleConfig | undefined;
+    let lastAudienceBlank: boolean | undefined;
+    let lastTimeRender = -Infinity;
+    const updateAudience = (t: number, force = false) => {
+      const curSong = activeSongRef.current;
+      if (isPresentingRef.current && curSong) {
+        const effective = toLyricTime(t, curSong.globalOffsetSeconds);
+        const linesToUse =
+          draftLinesRef.current.length > 0 ? draftLinesRef.current : curSong.syncedLines;
+        const resolved = resolveStageDisplayState(linesToUse, effective);
+        const line =
+          !resolved.isMusicInterlude && resolved.activeLineIndex >= 0
+            ? linesToUse[resolved.activeLineIndex] ?? null
+            : null;
+        const style = curSong.styleConfig ?? DEFAULT_STYLE_CONFIG;
+        const blank = isBlankRef.current;
+        if (!force && lastAudienceLine === line && lastAudienceStyle === style && lastAudienceBlank === blank) return;
+        lastAudienceLine = line;
+        lastAudienceStyle = style;
+        lastAudienceBlank = blank;
+        window.satsangAPI.syncPresentation({
+          isPresenting: true,
+          isBlank: blank,
+          isPlaying: ws.isPlaying(),
+          isMusicInterlude: resolved.isMusicInterlude,
+          songId: curSong.id,
+          songTitle: curSong.title,
+          activeLine: line,
+          styleConfig: style,
+          isPreviewFallback: false,
+        });
+      }
+    };
+
     ws.on('play', () => {
       setIsPlaying(true);
-      if (isPresentingRef.current && activeSongRef.current) {
-        const curSong = activeSongRef.current;
-        const t = ws.getCurrentTime();
-        const effective = t + (curSong.globalOffsetSeconds ?? 0);
-        const linesToUse =
-          draftLinesRef.current.length > 0 ? draftLinesRef.current : curSong.syncedLines;
-        const resolved = resolveStageDisplayState(linesToUse, effective);
-        const line =
-          !resolved.isMusicInterlude && resolved.activeLineIndex >= 0
-            ? linesToUse[resolved.activeLineIndex] ?? null
-            : null;
-        window.satsangAPI.syncPresentation({
-          isPresenting: true,
-          isBlank: isBlankRef.current,
-          isMusicInterlude: resolved.isMusicInterlude,
-          songId: curSong.id,
-          songTitle: curSong.title,
-          activeLine: line,
-          styleConfig: curSong.styleConfig ?? DEFAULT_STYLE_CONFIG,
-          isPreviewFallback: false,
-        });
-      }
+      updateAudience(ws.getCurrentTime(), true);
     });
-
-    ws.on('pause', () => setIsPlaying(false));
-    ws.on('finish', () => setIsPlaying(false));
+    const stopStudioPlayback = () => {
+      setIsPlaying(false);
+      setWsTime(ws.getCurrentTime());
+      updateAudience(ws.getCurrentTime(), true);
+    };
+    ws.on('pause', stopStudioPlayback);
+    ws.on('finish', stopStudioPlayback);
     ws.on('timeupdate', (t) => {
-      setWsTime(t);
-      if (isPresentingRef.current && activeSongRef.current) {
-        const curSong = activeSongRef.current;
-        const effective = t + (curSong.globalOffsetSeconds ?? 0);
-        const linesToUse =
-          draftLinesRef.current.length > 0 ? draftLinesRef.current : curSong.syncedLines;
-        const resolved = resolveStageDisplayState(linesToUse, effective);
-        const line =
-          !resolved.isMusicInterlude && resolved.activeLineIndex >= 0
-            ? linesToUse[resolved.activeLineIndex] ?? null
-            : null;
-        window.satsangAPI.syncPresentation({
-          isPresenting: true,
-          isBlank: isBlankRef.current,
-          isMusicInterlude: resolved.isMusicInterlude,
-          songId: curSong.id,
-          songTitle: curSong.title,
-          activeLine: line,
-          styleConfig: curSong.styleConfig ?? DEFAULT_STYLE_CONFIG,
-          isPreviewFallback: false,
-        });
+      const now = performance.now();
+      if (!ws.isPlaying() || now - lastTimeRender >= 33) {
+        lastTimeRender = now;
+        setWsTime(t);
       }
+      updateAudience(t);
     });
 
     regions.on('region-clicked', (region: Region, e: MouseEvent) => {
@@ -799,6 +821,8 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
       setDraftLines(updated);
       draftLinesRef.current = updated;
       liveLinesRef.current = updated;
+      const song = activeSongRef.current;
+      if (song) setSyncDraft(song.id, { lines: updated, rawLyrics: rawDraftRef.current });
     });
 
     return () => {
@@ -1441,7 +1465,9 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
   }
 
   const handleStartWhisperAlign = async () => {
-    if (!activeSong) return;
+    if (!activeSong || whisperAbortControllerRef.current) return;
+    const originalLines = draftLinesRef.current;
+    const originalLyrics = rawDraftRef.current;
     const lyricsSource = rawDraft.trim() ? rawDraft : activeSong.rawLyrics;
     if (!splitRawLyrics(lyricsSource).length) {
       showToast('Add lyric lines before running Whisper alignment.', 'error');
@@ -1468,7 +1494,9 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
         signal: controller.signal,
       });
 
-      applyDraftLinesAndRefreshRegions(res.syncedLines);
+      if (controller.signal.aborted || activeSongRef.current?.id !== activeSong.id ||
+          originalLines !== draftLinesRef.current || originalLyrics !== rawDraftRef.current) return;
+      applyDraftLinesAndRefreshRegions(res.syncedLines, lyricsSource);
       setIsEditingUnlocked(true);
       isEditingUnlockedRef.current = true;
       setShowWhisperModal(false);
@@ -1477,7 +1505,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
         'success',
       );
     } catch (err) {
-      if ((err as Error).message.includes('cancelled')) {
+      if (controller.signal.aborted || (err as Error).message.includes('cancelled')) {
         showToast('Whisper alignment cancelled.', 'info');
       } else {
         showToast(`Whisper alignment failed: ${(err as Error).message}`, 'error');
@@ -1494,6 +1522,9 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
   };
 
   const handleRunOfflineDpAlign = async () => {
+    const session = alignmentSessionRef.current;
+    const originalLines = draftLinesRef.current;
+    const originalLyrics = rawDraftRef.current;
     const lyricsSource = rawDraft.trim() ? rawDraft : activeSong.rawLyrics;
     if (!splitRawLyrics(lyricsSource).length) {
       showToast('Add lyric lines before running deterministic alignment.', 'error');
@@ -1506,8 +1537,10 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
         activeSong.audioPath,
         analyzedData,
       );
+      if (session !== alignmentSessionRef.current || activeSongRef.current?.id !== activeSong.id || originalLines !== draftLinesRef.current ||
+          originalLyrics !== rawDraftRef.current) return;
       setAnalyzedData(res.analyzed);
-      applyDraftLinesAndRefreshRegions(res.syncedLines);
+      applyDraftLinesAndRefreshRegions(res.syncedLines, lyricsSource);
       setIsEditingUnlocked(true);
       isEditingUnlockedRef.current = true;
       showToast(
@@ -1581,8 +1614,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
     const res = await window.satsangAPI.importLrcDialog();
     if (!res) return;
     const parsed = parseLrc(res.content, wsDuration || activeSong.duration || undefined);
-    setRawDraft(parsed.rawLyrics);
-    applyDraftLinesAndRefreshRegions(parsed.syncedLines);
+    applyDraftLinesAndRefreshRegions(parsed.syncedLines, parsed.rawLyrics);
     setIsEditingUnlocked(true);
     isEditingUnlockedRef.current = true;
     showToast(`Imported ${parsed.syncedLines.length} lines from ${res.fileName}. Review and save when ready.`, 'success');
@@ -1653,7 +1685,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
 
   const liveStageState = resolveStageDisplayState(
     draftLines,
-    wsTime + (activeSong.globalOffsetSeconds ?? 0),
+    toLyricTime(wsTime, activeSong.globalOffsetSeconds),
   );
   const livePreviewLine =
     liveStageState.activeLineIndex >= 0
@@ -2599,10 +2631,12 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
               <button
                 type="button"
                 onClick={async () => {
-                  if (isDirty) {
-                    await updateSyncedLines(draftLines);
+                  try {
+                    if (isDirty) await saveSyncDraft(activeSong.id);
+                    else await flushSaveActiveSong(true);
+                  } catch {
+                    // Save errors remain visible in the console.
                   }
-                  await flushSaveActiveSong(true);
                 }}
                 title="Save changes to this song package"
                 className="flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 active:scale-95 transition-all shadow-sm shrink-0"
@@ -3147,12 +3181,14 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
                         const isSelected = line.id === selectedLineId;
                         const isTapTarget = tapMode && idx === tapIndex;
                         const isLivePlayhead = idx === liveIdx && !liveStageState.isMusicInterlude;
-                        const isModified = isLineModified(line.id);
+                        const savedLine = savedLinesById.get(line.id);
+                        const isModified = !savedLine || Math.abs(line.startTime - savedLine.startTime) > 0.001 ||
+                          Math.abs(line.endTime - savedLine.endTime) > 0.001 || line.text !== savedLine.text;
                         const durSec = Math.max(0.01, line.endTime - line.startTime);
                         const nextLine = draftLines[idx + 1];
                         const gapAfter = nextLine ? nextLine.startTime - line.endTime : 0;
                         const progressPct = isLivePlayhead
-                          ? Math.max(0, Math.min(100, ((wsTime - line.startTime) / durSec) * 100))
+                          ? Math.max(0, Math.min(100, ((toLyricTime(wsTime, activeSong.globalOffsetSeconds) - line.startTime) / durSec) * 100))
                           : 0;
 
                         const isMusicTag = /^\\[.*(music|instrumental|interlude|♪).*\\]$/i.test(line.text.trim());
@@ -3458,19 +3494,18 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
       {/* Large Spacious Raw Lyrics Studio Modal */}
       <RawLyricsModal
         open={showRawModal}
-        initialLyrics={rawDraft || activeSong.rawLyrics}
+        initialLyrics={rawDraft}
         songTitle={activeSong.title}
         songDuration={wsDuration || activeSong.duration}
         onClose={() => setShowRawModal(false)}
         onApply={async (newLyrics) => {
-          setRawDraft(newLyrics);
           const dur = wsDuration || activeSong.duration || undefined;
           const reconciled = reconcileSyncedLinesWithRawLyrics(
             draftLinesRef.current,
             newLyrics,
             dur,
           );
-          applyDraftLinesAndRefreshRegions(reconciled);
+          applyDraftLinesAndRefreshRegions(reconciled, newLyrics);
           setIsEditingUnlocked(true);
           isEditingUnlockedRef.current = true;
           showToast(`Applied ${reconciled.length} lyric lines from Raw Lyrics Studio. Review and save when ready.`, 'success');
@@ -3491,7 +3526,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
                     Local Whisper AI Alignment
                   </h3>
                   <div className="text-[10px] text-slate-400">
-                    Word-level Cross-Attention DTW • 100% Offline
+                    On-device alignment after the model downloads
                   </div>
                 </div>
               </div>
@@ -3604,7 +3639,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
                     className="flex items-center gap-2 rounded-xl bg-amber-500 px-5 py-2 text-xs font-bold text-black hover:bg-amber-400 shadow-md transition-all active:scale-[0.98]"
                   >
                     <Sparkles className="h-4 w-4" />
-                    Start Offline Whisper Alignment
+                    Start Whisper Alignment
                   </button>
                 </div>
               </div>

@@ -111,42 +111,21 @@ Packaging is handled by `electron-builder`.
   ```
   Produces `release/Gifts-Presenter-Setup-<version>.exe` (or `dist/Gifts-Presenter-Setup-<version>.exe`). Includes the custom installer directory picker and optional desktop / start-menu shortcut toggles.
 
-- **macOS Packages (ZIP & DMG)**:
-  - **Local Build (Windows / Linux via `@electron/get`)**:
-    ```bash
-    node scripts/package-mac.mjs
-    ```
-    Produces `release/Gifts-Presenter-1.0.0-mac-arm64.zip` (Apple Silicon M1/M2/M3/M4) and `release/Gifts-Presenter-1.0.0-mac-x64.zip` (Intel), containing the full `Gifts Presenter.app` application bundle.
-  - **Native macOS / GitHub Actions (DMG & ZIP)**:
-    ```bash
-    npm run dist:mac
-    ```
-    Produces `release/Gifts-Presenter-1.0.0.dmg` and `release/Gifts-Presenter-1.0.0-mac.zip`. (Must be run on macOS or via the included `.github/workflows/release.yml` GitHub Actions runner).
+- **macOS Packages (ZIP & DMG)**
+  ```bash
+  npm run dist:mac
+  ```
+  Run on macOS to produce `release/Gifts-Presenter-<version>-<arch>.dmg` and the corresponding `.zip`. Supported architecture labels are `arm64` for Apple Silicon and `x64` for Intel.
+
+### Verifying Mac packages without a Mac
+
+Open a pull request or run **Verify macOS packages** from the Actions tab once the workflow is available on the default branch. GitHub runs the workflow on macOS 15 for both Apple Silicon and Intel. For each architecture it extracts the ZIP, mounts the DMG, and launches the app from both. It checks that the editor opens, bundled demo audio decodes, and the audience window shows a lyric and closes. The artifacts are available on the workflow run for internal testing.
+
+Projector reconnection, Retina scaling and external audio routing still need a live session on a Mac with that equipment.
 
 ### Publishing to GitHub Releases
 
-#### Method A: Direct Upload via GitHub CLI or Web Interface
-Use the GitHub CLI (`gh`) to create a tagged release and attach the distribution artifacts and sample demo project:
+Set the repository Actions secrets `CSC_LINK` (base64-encoded Developer ID Application `.p12`), `CSC_KEY_PASSWORD` (certificate password), `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID` before publishing. The release workflow requires Developer ID signing, a stapled notarization ticket and a successful Gatekeeper assessment for both Mac packages.
 
-```bash
-# 1. Ensure all tests and builds pass cleanly
-npm run typecheck
-npm test
-npm run build:win
-node scripts/package-mac.mjs
-
-# 2. Tag and create the GitHub Release
-gh release create v1.0.0 \
-  release/Gifts-Presenter-Setup-1.0.0.exe \
-  release/Gifts-Presenter-1.0.0-mac-arm64.zip \
-  release/Gifts-Presenter-1.0.0-mac-x64.zip \
-  demo-project/Gifts-Demo-Bhajan.zip \
-  --title "Gifts Presenter v1.0.0" \
-  --notes "Initial broadcast release. Includes Windows NSIS installer, macOS standalone application packages (Apple Silicon & Intel), and pre-synced devotional bhajan package."
-```
-
-If you do not have the GitHub CLI installed, you can upload `release/Gifts-Presenter-Setup-1.0.0.exe`, `release/Gifts-Presenter-1.0.0-mac-arm64.zip`, `release/Gifts-Presenter-1.0.0-mac-x64.zip`, and `demo-project/Gifts-Demo-Bhajan.zip` directly through the GitHub web interface under **Releases -> Draft a new release**.
-
-#### Method B: Automated Multi-Platform Build via GitHub Actions
-Pushing a git release tag (e.g., `v1.0.0`) triggers `.github/workflows/release.yml`. GitHub automatically provisions a macOS runner to build native `.dmg` installers alongside Windows `.exe` installers, automatically attaching both to the GitHub Release.
+Push a release tag such as `v1.0.0` to trigger `.github/workflows/release.yml`. GitHub publishes the Windows installer and both sets of Mac packages after the packaging and verification jobs pass.
 

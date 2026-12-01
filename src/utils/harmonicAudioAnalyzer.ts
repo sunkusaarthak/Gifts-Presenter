@@ -16,6 +16,9 @@ let activeAnalyserNode: AnalyserNode | null = null;
 let frequencyDataBuffer: Uint8Array<ArrayBuffer> | null = null;
 
 let animFrameId: number | null = null;
+function startAnalyzerLoop(): void {
+  if (animFrameId === null) animFrameId = requestAnimationFrame(runAnalyzerLoop);
+}
 let lastIpcTimestamp = 0;
 let hadEnergyLastTick = true;
 
@@ -149,7 +152,8 @@ function runAnalyzerLoop(): void {
     }
   }
 
-  animFrameId = requestAnimationFrame(runAnalyzerLoop);
+  const hasEnergy = Math.max(currentTick.bass, currentTick.lowMid, currentTick.vocal, currentTick.treble) > 0.01;
+  animFrameId = isAudioPlaying || hasEnergy || hadEnergyLastTick ? requestAnimationFrame(runAnalyzerLoop) : null;
 }
 
 /**
@@ -159,6 +163,7 @@ export function attachHarmonicAudioElement(
   audio: HTMLMediaElement,
   existingCtx?: AudioContext | null,
 ): { analyser: AnalyserNode; ctx: AudioContext } {
+  if (activeAudioElement) detachHarmonicAudioElement(activeAudioElement);
   activeAudioElement = audio;
 
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -176,11 +181,25 @@ export function attachHarmonicAudioElement(
   activeAnalyserNode = analyser;
   frequencyDataBuffer = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
-  if (!animFrameId) {
-    animFrameId = requestAnimationFrame(runAnalyzerLoop);
-  }
+  audio.addEventListener('playing', startAnalyzerLoop);
+  if (!audio.paused) startAnalyzerLoop();
 
   return { analyser, ctx };
+}
+
+export function detachHarmonicAudioElement(audio: HTMLMediaElement): void {
+  if (activeAudioElement !== audio) return;
+  audio.removeEventListener('playing', startAnalyzerLoop);
+  if (animFrameId !== null) cancelAnimationFrame(animFrameId);
+  animFrameId = null;
+  activeAudioElement = null;
+  activeAudioCtx = null;
+  activeAnalyserNode = null;
+  frequencyDataBuffer = null;
+  hadEnergyLastTick = false;
+  currentTick = { isPlaying: false, bass: 0, lowMid: 0, vocal: 0, treble: 0 };
+  for (const subscriber of subscribers) subscriber(currentTick);
+  window.satsangAPI?.sendVisualizerTick(currentTick);
 }
 
 /**

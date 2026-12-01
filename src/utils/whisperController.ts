@@ -24,9 +24,12 @@ export interface WhisperAlignResult {
   highConfidenceCount: number;
 }
 
+let warmWorker: Worker | null = null;
+let warmWorkerTimer: number | undefined;
+
 /**
- * Runs 100% offline Whisper transcription & DP sequence alignment in a Web Worker:
- * 1. Preprocesses audio to 16kHz center vocal channel on main thread with Web Audio.
+ * Runs on-device Whisper transcription and DP sequence alignment in a Web Worker.
+ * 1. Preprocesses audio to a 16kHz center vocal channel with Web Audio.
  * 2. Transfers PCM to dedicated Web Worker so UI remains 60fps responsive.
  * 3. Reports live progress events.
  * 4. Resolves with strictly monotonic, confidence-scored SyncedLine[].
@@ -55,7 +58,7 @@ export async function runWhisperAlignment(
     message: 'Extracting stereo-center vocals & resampling to 16,000 Hz...',
   });
 
-  const { pcm, duration } = await extract16kSpeechPcm(audioRelativePath);
+  const { pcm, duration } = await extract16kSpeechPcm(audioRelativePath, signal);
 
   if (signal?.aborted) {
     throw new Error('Alignment cancelled.');
@@ -66,18 +69,30 @@ export async function runWhisperAlignment(
     let worker: Worker | null = null;
 
     try {
-      worker = new Worker(
+      worker = warmWorker ?? new Worker(
         new URL('../workers/lyricAligner.worker.ts', import.meta.url),
         { type: 'module' },
       );
+      warmWorker = null;
+      window.clearTimeout(warmWorkerTimer);
     } catch (workerErr) {
       reject(new Error(`Failed to initialize Whisper Worker: ${(workerErr as Error).message}`));
       return;
     }
 
-    const cleanup = () => {
+    const cleanup = (keepWarm = false) => {
       if (worker) {
-        worker.terminate();
+        worker.onmessage = null;
+        worker.onerror = null;
+        if (keepWarm && warmWorker === null) {
+          warmWorker = worker;
+          warmWorkerTimer = window.setTimeout(() => {
+            warmWorker?.terminate();
+            warmWorker = null;
+          }, 60_000);
+        } else {
+          worker.terminate();
+        }
         worker = null;
       }
       signal?.removeEventListener('abort', onAbort);
@@ -90,7 +105,7 @@ export async function runWhisperAlignment(
 
     signal?.addEventListener('abort', onAbort);
 
-    const reqId = `align-${Date.now()}`;
+    const reqId = crypto.randomUUID();
 
     worker.onmessage = (e: MessageEvent<WorkerAlignResponse>) => {
       const res = e.data;
@@ -106,7 +121,7 @@ export async function runWhisperAlignment(
         const highConfidenceCount = res.syncedLines.filter(
           (l) => (l.confidence ?? 0) >= 0.5,
         ).length;
-        cleanup();
+        cleanup(true);
         resolve({
           syncedLines: res.syncedLines,
           detectedWordCount: res.detectedWordCount,
@@ -134,7 +149,12 @@ export async function runWhisperAlignment(
       modelId,
     };
 
-    worker.postMessage(req, [pcm.buffer]);
+    try {
+      worker.postMessage(req, [pcm.buffer]);
+    } catch (err) {
+      cleanup();
+      reject(err);
+    }
   });
 }
 

@@ -4,6 +4,8 @@ import {
   findActiveLineIndex,
   normalizeSyncedLines,
   resolveStageDisplayState,
+  toAudioTime,
+  toLyricTime,
 } from '../src/shared/binarySearch';
 import type { SyncedLine } from '../src/shared/types';
 
@@ -17,6 +19,15 @@ function makeLines(): SyncedLine[] {
 }
 
 describe('binarySearch O(log N) lookup', () => {
+  it.each([-2.5, 0, 2.5])('seeks and resolves the same lyric with offset %s', (offset) => {
+    const lines = makeLines();
+    const cue = toAudioTime(lines[2].startTime, offset);
+    expect(resolveStageDisplayState(lines, toLyricTime(cue, offset)).activeLine).toBe(lines[2]);
+  });
+
+  it('clamps a cue that starts before the audio to zero', () => {
+    expect(toAudioTime(1, 2)).toBe(0);
+  });
   it('returns -1 before the first line starts or when lines are empty', () => {
     expect(findActiveLineIndex([], 3)).toBe(-1);
     const lines = makeLines();

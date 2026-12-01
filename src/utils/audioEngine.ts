@@ -1,6 +1,7 @@
 import { registerAudioAnalyser } from './audioVisualizerBus';
 import {
   attachHarmonicAudioElement,
+  detachHarmonicAudioElement,
   getOrCreateMediaElementSource,
 } from './harmonicAudioAnalyzer';
 
@@ -18,12 +19,15 @@ export class StageAudioEngine {
   private analyserNode: AnalyserNode | null = null;
   private fadeTimer: number | null = null;
   private currentSinkId = '';
+  private routedSinkId = '';
+  private sourceGeneration = 0;
   private isFadingOut = false;
   private isDisposed = false;
 
   public onEnded?: () => void;
   public onLoadedMetadata?: (duration: number) => void;
   public onError?: (err: string) => void;
+  public onOutputError?: () => void;
 
   constructor() {
     this.audio = new Audio();
@@ -74,10 +78,6 @@ export class StageAudioEngine {
     this.gainNode.connect(this.ctx.destination);
     registerAudioAnalyser(this.analyserNode);
     attachHarmonicAudioElement(this.audio, this.ctx);
-
-    if (this.currentSinkId) {
-      this.applySinkId(this.currentSinkId).catch(() => {});
-    }
   }
 
   public getAudioElement(): HTMLAudioElement {
@@ -99,19 +99,23 @@ export class StageAudioEngine {
   private async applySinkId(sinkId: string): Promise<void> {
     const id = sinkId || '';
     const mediaEl = this.audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
-    if (typeof mediaEl.setSinkId === 'function') {
-      await mediaEl.setSinkId(id);
-    }
     if (this.ctx) {
       const ctxAny = this.ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
       if (typeof ctxAny.setSinkId === 'function') {
         await ctxAny.setSinkId(id);
+        this.routedSinkId = id;
+        return;
       }
+      if (id) throw new Error('This system cannot select a separate output.');
+      return;
     }
+    if (typeof mediaEl.setSinkId === 'function') await mediaEl.setSinkId(id);
+    else if (id) throw new Error('This audio output is not available.');
   }
 
   public loadSource(url: string): void {
     if (this.isDisposed || !url) return;
+    this.sourceGeneration++;
     this.clearFadeTimer();
     this.isFadingOut = false;
     this.audio.pause();
@@ -129,6 +133,7 @@ export class StageAudioEngine {
   }
 
   public stopImmediately(): void {
+    this.sourceGeneration++;
     this.clearFadeTimer();
     this.isFadingOut = false;
     this.audio.pause();
@@ -143,13 +148,24 @@ export class StageAudioEngine {
    * Smoothly ramps audio gain in over 300ms on Play.
    */
   public async playWithFadeIn(): Promise<void> {
+    const generation = this.sourceGeneration;
     this.ensureAudioGraph();
     this.clearFadeTimer();
     this.isFadingOut = false;
+    if (this.currentSinkId !== this.routedSinkId) {
+      try {
+        await this.applySinkId(this.currentSinkId);
+      } catch (err) {
+        this.onOutputError?.();
+        throw err;
+      }
+    }
 
     if (this.ctx && this.ctx.state === 'suspended') {
       await this.ctx.resume();
     }
+
+    if (this.isDisposed || this.sourceGeneration !== generation) return;
 
     if (this.ctx && this.gainNode) {
       const now = this.ctx.currentTime;
@@ -225,6 +241,7 @@ export class StageAudioEngine {
     this.audio.removeAttribute('src');
     this.audio.load();
     registerAudioAnalyser(null);
+    detachHarmonicAudioElement(this.audio);
     this.ctx?.close().catch(() => {});
     this.ctx = null;
     this.gainNode = null;

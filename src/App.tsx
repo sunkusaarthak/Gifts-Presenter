@@ -60,6 +60,9 @@ export const App: React.FC = () => {
   const [guideModalOpen, setGuideModalOpen] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [uiScale, setUiScale] = useState(getUiZoom);
+  const [draftChoice, setDraftChoice] = useState(false);
+  const [changingPresentation, setChangingPresentation] = useState(false);
+  const saveError = usePresenterStore((s) => activeSongId ? s.saveErrors[activeSongId] : undefined);
 
   useEffect(() => {
     return subscribeUiZoom((z) => setUiScale(z));
@@ -137,30 +140,30 @@ export const App: React.FC = () => {
     return externalDisplays[0];
   }, [externalDisplays, settings.preferredDisplayId]);
 
-  const handleTogglePresentation = async () => {
-    if (isPresenting) {
-      await window.satsangAPI.stopPresentation();
-      setIsPresenting(false, false);
-      return;
-    }
-
-    const payload: PresentationPayload = {
-      isPresenting: true,
-      isBlank,
-      isMusicInterlude: true,
-      songId: activeSong?.id ?? null,
-      songTitle: activeSong?.title ?? '',
-      activeLine: null,
-      styleConfig: activeSong?.styleConfig ?? DEFAULT_STYLE_CONFIG,
-      isPreviewFallback: externalDisplays.length === 0,
-    };
-
+  const startPresentation = async (saveDraft: boolean) => {
+    setChangingPresentation(true);
     try {
-      // Flush all per-song timing/look changes to disk before entering Stage Console
-      await flushSaveActiveSong(false);
-      // Switch Window 1 into distraction-free Stage Console automatically
-      setMode('stage');
+      if (saveDraft && activeSongId) await usePresenterStore.getState().saveSyncDraft(activeSongId);
+      if (usePresenterStore.getState().activeSongId !== activeSongId) return;
+      if (!saveDraft && (!activeSongId || !usePresenterStore.getState().syncDrafts[activeSongId])) {
+        await flushSaveActiveSong(false);
+      }
+      const current = usePresenterStore.getState();
+      if (current.activeSongId !== activeSongId) return;
+      const song = current.songs.find((item) => item.id === activeSongId);
+      const payload: PresentationPayload = {
+        isPresenting: true,
+        isBlank,
+        isMusicInterlude: true,
+        songId: song?.id ?? null,
+        songTitle: song?.title ?? '',
+        activeLine: null,
+        styleConfig: song?.styleConfig ?? DEFAULT_STYLE_CONFIG,
+        isPreviewFallback: externalDisplays.length === 0,
+      };
       const res = await window.satsangAPI.startPresentation(payload, settings.preferredDisplayId);
+      setDraftChoice(false);
+      setMode('stage');
       setIsPresenting(true, res.isPreviewFallback);
       showToast(
         res.isPreviewFallback
@@ -170,6 +173,26 @@ export const App: React.FC = () => {
       );
     } catch (err) {
       showToast(`Failed to launch presentation: ${(err as Error).message}`, 'error');
+    } finally {
+      setChangingPresentation(false);
+    }
+  };
+
+  const handleTogglePresentation = async () => {
+    if (isPresenting) {
+      setChangingPresentation(true);
+      try {
+        await window.satsangAPI.stopPresentation();
+        setIsPresenting(false, false);
+      } catch (err) {
+        showToast(`Failed to stop presentation: ${(err as Error).message}`, 'error');
+      } finally {
+        setChangingPresentation(false);
+      }
+    } else if (activeSongId && usePresenterStore.getState().syncDrafts[activeSongId]) {
+      setDraftChoice(true);
+    } else {
+      await startPresentation(false);
     }
   };
 
@@ -375,6 +398,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             onClick={handleTogglePresentation}
+            disabled={changingPresentation}
             className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-bold tracking-wide transition-all shadow-md ${
               isPresenting
                 ? 'bg-rose-500 text-white hover:bg-rose-400'
@@ -395,6 +419,18 @@ export const App: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {saveError && (
+        <div role="alert" className="flex shrink-0 items-center justify-between gap-3 bg-rose-950 px-4 py-2 text-sm text-rose-100">
+          <span>Song save failed. {saveError}</span>
+          <button type="button" className="shrink-0 underline" onClick={() => {
+            const state = usePresenterStore.getState();
+            const retry = activeSongId && state.syncDrafts[activeSongId]
+              ? state.saveSyncDraft(activeSongId) : state.flushSaveActiveSong();
+            void retry.catch(() => {});
+          }}>Retry save</button>
+        </div>
+      )}
 
       {/* Main Workspace (Takes 100% remaining space between header and footer) */}
       <main className="flex flex-1 min-h-0 overflow-hidden">
@@ -520,6 +556,19 @@ export const App: React.FC = () => {
       <ImportDestinationModal />
       <NewProjectConfirmModal />
       <CloseWindowConfirmModal />
+      {draftChoice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="draft-choice-title" className="w-full max-w-md rounded-2xl border border-stage-border bg-stage-card p-6">
+            <h2 id="draft-choice-title" className="text-lg font-bold text-white">Use your timing draft?</h2>
+            <p className="mt-2 text-sm text-slate-300">Save the draft before going live, or present with the last saved timings and keep your draft for later.</p>
+            <div className="mt-5 flex flex-wrap gap-3 text-sm">
+              <button type="button" autoFocus disabled={changingPresentation} onClick={() => setDraftChoice(false)}>Cancel</button>
+              <button type="button" disabled={changingPresentation} className="rounded-lg border border-stage-border px-3 py-2" onClick={() => void startPresentation(false)}>Use saved timings</button>
+              <button type="button" disabled={changingPresentation} className="rounded-lg bg-emerald-700 px-3 py-2 text-white" onClick={() => void startPresentation(true)}>Save draft and present</button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toast && (

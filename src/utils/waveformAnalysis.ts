@@ -14,6 +14,13 @@ export interface AnalyzedAudioData {
   vocalMono: Float32Array;
 }
 
+let cachedAnalysis: { path: string; data: AnalyzedAudioData } | undefined;
+const pendingAnalysis = new Map<string, Promise<AnalyzedAudioData>>();
+
+export function getCachedAudioAnalysis(path: string): AnalyzedAudioData | undefined {
+  return cachedAnalysis?.path === path ? cachedAnalysis.data : undefined;
+}
+
 function mixDownToMono(buffer: AudioBuffer): Float32Array {
   const { length, numberOfChannels } = buffer;
   if (numberOfChannels === 1) {
@@ -90,10 +97,26 @@ function downsampleToPeaks(samples: Float32Array, targetBins = 4000): number[] {
 export async function analyzeSongAudio(
   audioRelativePath: string,
 ): Promise<AnalyzedAudioData> {
+  const cached = getCachedAudioAnalysis(audioRelativePath);
+  if (cached) return cached;
+  const pending = pendingAnalysis.get(audioRelativePath);
+  if (pending) return pending;
+  const analysis = decodeAndAnalyze(audioRelativePath);
+  pendingAnalysis.set(audioRelativePath, analysis);
+  try {
+    const data = await analysis;
+    if (data.vocalMono.byteLength <= 32 * 1024 * 1024) cachedAnalysis = { path: audioRelativePath, data };
+    return data;
+  } finally {
+    pendingAnalysis.delete(audioRelativePath);
+  }
+}
+
+async function decodeAndAnalyze(audioRelativePath: string): Promise<AnalyzedAudioData> {
   const rawBytes = await window.satsangAPI.readAudioBuffer(audioRelativePath);
   const decodeCtx = new AudioContext();
   try {
-    const decoded = await decodeCtx.decodeAudioData(rawBytes.slice(0));
+    const decoded = await decodeCtx.decodeAudioData(rawBytes);
     const rawMono = mixDownToMono(decoded);
     const vocalBuffer = await renderVocalBandpassOffline(decoded);
     const vocalMono = vocalBuffer.getChannelData(0).slice();

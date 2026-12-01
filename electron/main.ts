@@ -44,19 +44,23 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-let mainWindow: BrowserWindow | null = null;
 const activeMainWindows = new Set<BrowserWindow>();
+const temporaryWindowIds = new Set<number>();
 const closingAllowedWindows = new Set<number>();
 const initialDataByWindowId = new Map<number, { initialZipPath?: string; isNewProject?: boolean }>();
 let outputWindow: BrowserWindow | null = null;
 let powerSaveId: number | null = null;
 let latestPresentationPayload: PresentationPayload | null = null;
+let presentationDisplayId: number | null = null;
+let presentationOwner: number | null = null;
+const pendingSongWrites = new Map<string, Promise<SongPackage>>();
+
+function getWorkspacePrefix(winId?: number): string {
+  return winId !== undefined && temporaryWindowIds.has(winId) ? `windows/win-${winId}/` : '';
+}
 
 function getStorageRoot(winId?: number): string {
-  if (winId && winId > 1) {
-    return path.join(app.getPath('userData'), 'satsang-presenter', 'windows', `win-${winId}`);
-  }
-  return path.join(app.getPath('userData'), 'satsang-presenter');
+  return path.join(app.getPath('userData'), 'satsang-presenter', getWorkspacePrefix(winId));
 }
 
 function getSongsDir(winId?: number): string {
@@ -265,7 +269,10 @@ function getAppIconPath(): string | undefined {
   return undefined;
 }
 
-function createMainWindow(params?: { initialZipPath?: string; isNewProject?: boolean }): BrowserWindow {
+function createMainWindow(
+  params?: { initialZipPath?: string; isNewProject?: boolean },
+  temporary = false,
+): BrowserWindow {
   nativeTheme.themeSource = 'dark';
   const primary = screen.getPrimaryDisplay();
   const iconPath = getAppIconPath();
@@ -295,14 +302,18 @@ function createMainWindow(params?: { initialZipPath?: string; isNewProject?: boo
       backgroundThrottling: false,
     },
   });
+  const senderId = win.webContents.id;
 
-  if (iconPath) {
+  if (iconPath && !isMac) {
     win.setIcon(iconPath);
   }
 
   activeMainWindows.add(win);
-  if (!mainWindow) {
-    mainWindow = win;
+  if (temporary) {
+    temporaryWindowIds.add(win.id);
+  }
+  if (powerSaveId === null) {
+    powerSaveId = powerSaveBlocker.start('prevent-display-sleep');
   }
 
   if (params) {
@@ -316,7 +327,7 @@ function createMainWindow(params?: { initialZipPath?: string; isNewProject?: boo
     win.loadFile(target.filePath);
   }
 
-  // Intercept window close to prompt saving via custom dark UI modal if project is not empty
+  let checkingClose = false;
   win.on('close', async (e) => {
     if (closingAllowedWindows.has(win.id)) {
       closingAllowedWindows.delete(win.id);
@@ -327,37 +338,36 @@ function createMainWindow(params?: { initialZipPath?: string; isNewProject?: boo
       return;
     }
 
-    const winId = win.id;
-    const songs = await listAllSongs(winId).catch(() => []);
-    if (songs.length === 0) {
-      // Empty project, close immediately
-      closingAllowedWindows.add(win.id);
-      return;
-    }
-
-    // Intercept native close and notify renderer to display custom dark spiritual UI modal
     e.preventDefault();
-    win.webContents.send('window:request-close');
+    if (checkingClose) return;
+    checkingClose = true;
+    try {
+      const songs = await listAllSongs(win.id).catch(() => null);
+      if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+      if (songs?.length === 0) {
+        closingAllowedWindows.add(win.id);
+        win.close();
+      } else {
+        win.webContents.send('window:request-close');
+      }
+    } finally {
+      checkingClose = false;
+    }
   });
 
   win.on('closed', () => {
     closingAllowedWindows.delete(win.id);
     activeMainWindows.delete(win);
     initialDataByWindowId.delete(win.id);
-    if (mainWindow === win) {
-      mainWindow = activeMainWindows.values().next().value ?? null;
-    }
-
-    // Clean up temporary workspace for secondary windows
-    if (win.id > 1) {
-      const tempDir = path.join(getStorageRoot(), 'windows', `win-${win.id}`);
+    if (temporaryWindowIds.has(win.id)) {
+      const tempDir = getStorageRoot(win.id);
+      temporaryWindowIds.delete(win.id);
       fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
 
-    if (activeMainWindows.size === 0) {
+    if (presentationOwner === senderId || activeMainWindows.size === 0) {
       if (outputWindow && !outputWindow.isDestroyed()) {
         outputWindow.close();
-        outputWindow = null;
       }
     }
   });
@@ -369,20 +379,20 @@ function openOrUpdateOutputWindow(
   payload: PresentationPayload,
   preferredDisplayId?: number | null,
 ): { isPreviewFallback: boolean } {
-  latestPresentationPayload = payload;
   const externalDisplay = pickTargetExternalDisplay(preferredDisplayId);
   const isPreviewFallback = externalDisplay === null;
+  const previousWindow = outputWindow;
+  const changedMode = latestPresentationPayload?.isPreviewFallback !== isPreviewFallback;
 
   latestPresentationPayload = {
     ...payload,
     isPreviewFallback,
   };
 
-  if (outputWindow && !outputWindow.isDestroyed()) {
-    // Re-position if display availability changed
-    configureOutputWindowDisplay(outputWindow, externalDisplay);
-    outputWindow.webContents.send('presentation:update', latestPresentationPayload);
-    outputWindow.show();
+  if (previousWindow && !previousWindow.isDestroyed() && !changedMode) {
+    if (externalDisplay) previousWindow.setBounds(externalDisplay.bounds);
+    previousWindow.webContents.send('presentation:update', latestPresentationPayload);
+    if (!previousWindow.isVisible()) previousWindow.show();
     return { isPreviewFallback };
   }
 
@@ -417,7 +427,9 @@ function openOrUpdateOutputWindow(
     });
     outputWindow.setBounds(externalDisplay.bounds);
     outputWindow.setAlwaysOnTop(true, 'screen-saver');
-    outputWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    if (process.platform !== 'win32') {
+      outputWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
   } else {
     // Single-Monitor Fallback: floating 16:9 preview window
     outputWindow = new BrowserWindow({
@@ -440,11 +452,13 @@ function openOrUpdateOutputWindow(
       },
     });
     outputWindow.setAspectRatio(16 / 9);
-    if (iconPath) {
+    if (iconPath && !isMac) {
       outputWindow.setIcon(iconPath);
     }
   }
 
+  const createdWindow = outputWindow;
+  if (previousWindow && !previousWindow.isDestroyed()) previousWindow.close();
   const target = getRendererEntryUrl('window=output');
   if (target.devUrl) {
     outputWindow.loadURL(target.devUrl);
@@ -452,18 +466,19 @@ function openOrUpdateOutputWindow(
     outputWindow.loadFile(target.filePath, { search: target.search });
   }
 
-  outputWindow.webContents.on('did-finish-load', () => {
-    if (!outputWindow || outputWindow.isDestroyed()) return;
-    if (!isPreviewFallback) {
-      outputWindow.webContents.insertCSS('* { cursor: none !important; }').catch(() => {});
-    }
-    if (latestPresentationPayload) {
-      outputWindow.webContents.send('presentation:update', latestPresentationPayload);
+  createdWindow.webContents.on('did-finish-load', () => {
+    if (outputWindow === createdWindow && latestPresentationPayload) {
+      createdWindow.webContents.send('presentation:update', latestPresentationPayload);
     }
   });
 
-  outputWindow.on('closed', () => {
+  createdWindow.on('closed', () => {
+    if (outputWindow !== createdWindow) return;
     outputWindow = null;
+    presentationOwner = null;
+    if (latestPresentationPayload) {
+      latestPresentationPayload = { ...latestPresentationPayload, isPresenting: false };
+    }
     for (const win of activeMainWindows) {
       if (!win.isDestroyed()) {
         win.webContents.send('presentation:closed');
@@ -474,37 +489,6 @@ function openOrUpdateOutputWindow(
   return { isPreviewFallback };
 }
 
-function configureOutputWindowDisplay(
-  win: BrowserWindow,
-  externalDisplay: Electron.Display | null,
-): void {
-  const isMac = process.platform === 'darwin';
-  if (externalDisplay) {
-    win.setBounds(externalDisplay.bounds);
-    if (!isMac) {
-      if (!win.isFullScreen()) {
-        win.setFullScreen(true);
-      }
-      win.setKiosk(true);
-    } else {
-      win.setKiosk(false);
-      win.setSimpleFullScreen(false);
-    }
-    win.setAlwaysOnTop(true, 'screen-saver');
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    win.webContents.insertCSS('* { cursor: none !important; }').catch(() => {});
-  } else {
-    if (!isMac) {
-      win.setKiosk(false);
-      if (win.isFullScreen()) {
-        win.setFullScreen(false);
-      }
-    }
-    win.setAlwaysOnTop(true);
-    win.setAspectRatio(16 / 9);
-  }
-}
-
 function broadcastDisplays(): void {
   const displays = getAllDisplayInfos();
   for (const win of activeMainWindows) {
@@ -513,11 +497,7 @@ function broadcastDisplays(): void {
     }
   }
   if (outputWindow && !outputWindow.isDestroyed() && latestPresentationPayload?.isPresenting) {
-    const ext = pickTargetExternalDisplay(null);
-    const isPreviewFallback = ext === null;
-    configureOutputWindowDisplay(outputWindow, ext);
-    latestPresentationPayload = { ...latestPresentationPayload, isPreviewFallback };
-    outputWindow.webContents.send('presentation:update', latestPresentationPayload);
+    openOrUpdateOutputWindow(latestPresentationPayload, presentationDisplayId);
   }
 }
 
@@ -552,6 +532,7 @@ async function listAllSongs(winId?: number): Promise<SongPackage[]> {
 
 async function reorderSongsOnDisk(orderedIds: string[], winId?: number): Promise<SongPackage[]> {
   await ensureStorageDirs(winId);
+  await waitForWorkspaceWrites(winId);
   const idToOrder = new Map(orderedIds.map((id, idx) => [id, idx]));
   const songs = await listAllSongs(winId);
 
@@ -572,9 +553,29 @@ async function reorderSongsOnDisk(orderedIds: string[], winId?: number): Promise
   return songs;
 }
 
+async function waitForWorkspaceWrites(winId?: number): Promise<void> {
+  const prefix = getSongsDir(winId) + path.sep;
+  await Promise.allSettled([...pendingSongWrites]
+    .filter(([dir]) => dir.startsWith(prefix))
+    .map(([, write]) => write));
+}
+
 async function saveSongToDisk(song: SongPackage, winId?: number): Promise<SongPackage> {
-  await ensureStorageDirs(winId);
   const songDir = path.join(getSongsDir(winId), song.id);
+  const previous = pendingSongWrites.get(songDir);
+  const pending = (async () => {
+    await previous?.catch(() => {});
+    return writeSongFile(songDir, song);
+  })();
+  pendingSongWrites.set(songDir, pending);
+  try {
+    return await pending;
+  } finally {
+    if (pendingSongWrites.get(songDir) === pending) pendingSongWrites.delete(songDir);
+  }
+}
+
+async function writeSongFile(songDir: string, song: SongPackage): Promise<SongPackage> {
   await fsp.mkdir(songDir, { recursive: true });
   const normalized: SongPackage = {
     ...song,
@@ -583,9 +584,13 @@ async function saveSongToDisk(song: SongPackage, winId?: number): Promise<SongPa
     updatedAt: new Date().toISOString(),
   };
   const jsonPath = path.join(songDir, 'song.json');
-  const tmpPath = `${jsonPath}.tmp`;
-  await fsp.writeFile(tmpPath, JSON.stringify(normalized, null, 2), 'utf-8');
-  await fsp.rename(tmpPath, jsonPath);
+  const tmpPath = `${jsonPath}.${randomUUID()}.tmp`;
+  try {
+    await fsp.writeFile(tmpPath, JSON.stringify(normalized, null, 2), 'utf-8');
+    await fsp.rename(tmpPath, jsonPath);
+  } finally {
+    await fsp.rm(tmpPath, { force: true }).catch(() => {});
+  }
   return normalized;
 }
 
@@ -635,10 +640,11 @@ async function generateProjectZipBytes(
       const audioExt = path.extname(audioFull) || '.mp3';
       const zipAudioPath = `songs/${song.id}/audio${audioExt}`;
       const audioBuf = await fsp.readFile(audioFull);
-      zip.file(zipAudioPath, audioBuf);
+      if (audioBuf.length === 0) throw new Error('The audio file is empty.');
+      zip.file(zipAudioPath, audioBuf, { compression: /\.(mp3|m4a|flac)$/i.test(audioExt) ? 'STORE' : 'DEFLATE' });
       bundledSong.audioPath = zipAudioPath;
     } catch (err) {
-      console.warn(`Could not read audio for song ${song.id}:`, err);
+      throw new Error(`Cannot export project. Audio for "${song.title}" is unreadable.`, { cause: err });
     }
 
     if (
@@ -686,61 +692,72 @@ async function importProjectZipFile(
     const projectData = JSON.parse(await projectJsonFile.async('string'));
     const importedSongs: SongPackage[] = [];
     const songsDir = getSongsDir(winId);
+    if (!Array.isArray(projectData.songs)) throw new Error('Project archive is missing its song list.');
+    const entries = (projectData.songs as SongPackage[]).map((song) => {
+      if (!song || typeof song.audioPath !== 'string') throw new Error('A song is missing its audio path.');
+      const name = song.audioPath.replace(/\\/g, '/').replace(/^\/+/, '');
+      const audio = zip.file(name);
+      if (!audio) throw new Error(`Project archive is missing audio for "${song.title}".`);
+      return { song, audio, name };
+    });
+    const createdDirs: string[] = [];
 
-    for (const song of (projectData.songs || []) as SongPackage[]) {
-      const newId = `song-${randomUUID().slice(0, 8)}`;
-      const songDir = path.join(songsDir, newId);
-      await fsp.mkdir(path.join(songDir, 'assets'), { recursive: true });
+    try {
+      for (const { song, audio, name } of entries) {
+        const newId = `song-${randomUUID().slice(0, 8)}`;
+        const songDir = path.join(songsDir, newId);
+        createdDirs.push(songDir);
+        await fsp.mkdir(path.join(songDir, 'assets'), { recursive: true });
 
-      const audioZipName = song.audioPath.replace(/\\/g, '/').replace(/^\/+/, '');
-      const audioEntry = zip.file(audioZipName);
-      let destAudioRel = song.audioPath;
-      if (audioEntry) {
-        const audioExt = path.extname(audioZipName) || '.mp3';
-        const prefix = winId && winId > 1 ? `windows/win-${winId}/` : '';
-        destAudioRel = `${prefix}songs/${newId}/audio${audioExt}`;
-        await fsp.writeFile(resolveSafeStoragePath(destAudioRel, winId), await audioEntry.async('nodebuffer'));
-      }
+        const audioBytes = await audio.async('nodebuffer');
+        if (audioBytes.length === 0) throw new Error(`Project archive contains empty audio for "${song.title}".`);
+        const audioExt = path.extname(name) || '.mp3';
+        const destAudioRel = `${getWorkspacePrefix(winId)}songs/${newId}/audio${audioExt}`;
+        await fsp.writeFile(resolveSafeStoragePath(destAudioRel, winId), audioBytes);
 
-      const nextStyle = { ...DEFAULT_STYLE_CONFIG, ...song.styleConfig };
-      if (nextStyle.backgroundSrc && !nextStyle.backgroundSrc.startsWith('http')) {
-        const bgZipName = nextStyle.backgroundSrc.replace(/\\/g, '/').replace(/^\/+/, '');
-        const bgEntry = zip.file(bgZipName);
-        if (bgEntry) {
-          const bgName = path.basename(bgZipName);
-          const prefix = winId && winId > 1 ? `windows/win-${winId}/` : '';
-          const destBgRel = `${prefix}songs/${newId}/assets/${bgName}`;
-          await fsp.writeFile(resolveSafeStoragePath(destBgRel, winId), await bgEntry.async('nodebuffer'));
-          nextStyle.backgroundSrc = destBgRel;
+        const nextStyle = { ...DEFAULT_STYLE_CONFIG, ...song.styleConfig };
+        if (nextStyle.backgroundSrc && !nextStyle.backgroundSrc.startsWith('http')) {
+          const bgZipName = nextStyle.backgroundSrc.replace(/\\/g, '/').replace(/^\/+/, '');
+          const bgEntry = zip.file(bgZipName);
+          if (bgEntry) {
+            const bgName = path.basename(bgZipName);
+            const prefix = getWorkspacePrefix(winId);
+            const destBgRel = `${prefix}songs/${newId}/assets/${bgName}`;
+            await fsp.writeFile(resolveSafeStoragePath(destBgRel, winId), await bgEntry.async('nodebuffer'));
+            nextStyle.backgroundSrc = destBgRel;
+          }
         }
-      }
 
-      if (nextStyle.fontAssetPath) {
-        const fontZipName = nextStyle.fontAssetPath.replace(/\\/g, '/').replace(/^\/+/, '');
-        const fontEntry = zip.file(fontZipName);
-        if (fontEntry) {
-          const fontName = path.basename(fontZipName);
-          const prefix = winId && winId > 1 ? `windows/win-${winId}/` : '';
-          const destFontRel = `${prefix}songs/${newId}/assets/${fontName}`;
-          await fsp.writeFile(resolveSafeStoragePath(destFontRel, winId), await fontEntry.async('nodebuffer'));
-          nextStyle.fontAssetPath = destFontRel;
+        if (nextStyle.fontAssetPath) {
+          const fontZipName = nextStyle.fontAssetPath.replace(/\\/g, '/').replace(/^\/+/, '');
+          const fontEntry = zip.file(fontZipName);
+          if (fontEntry) {
+            const fontName = path.basename(fontZipName);
+            const prefix = getWorkspacePrefix(winId);
+            const destFontRel = `${prefix}songs/${newId}/assets/${fontName}`;
+            await fsp.writeFile(resolveSafeStoragePath(destFontRel, winId), await fontEntry.async('nodebuffer'));
+            nextStyle.fontAssetPath = destFontRel;
+          }
         }
+
+        const importedSong: SongPackage = {
+          ...song,
+          id: newId,
+          audioPath: destAudioRel,
+          styleConfig: nextStyle,
+          syncedLines: normalizeSyncedLines(song.syncedLines ?? [], song.duration),
+        };
+
+        await saveSongToDisk(importedSong, winId);
+        importedSongs.push(importedSong);
       }
 
-      const importedSong: SongPackage = {
-        ...song,
-        id: newId,
-        audioPath: destAudioRel,
-        styleConfig: nextStyle,
-        syncedLines: normalizeSyncedLines(song.syncedLines ?? [], song.duration),
-      };
-
-      await saveSongToDisk(importedSong, winId);
-      importedSongs.push(importedSong);
-    }
-
-    if (projectData.settings) {
-      await writeSettingsToDisk(projectData.settings, winId);
+      if (projectData.settings) {
+        await writeSettingsToDisk(projectData.settings, winId);
+      }
+    } catch (err) {
+      await Promise.allSettled(createdDirs.map((dir) => fsp.rm(dir, { recursive: true, force: true })));
+      throw err;
     }
 
     const allSongs = await listAllSongs(winId);
@@ -761,7 +778,7 @@ async function importProjectZipFile(
       throw new Error(`Bundle missing audio entry: ${audioZipEntryName}`);
     }
     const audioExt = path.extname(audioZipEntryName) || '.mp3';
-    const prefix = winId && winId > 1 ? `windows/win-${winId}/` : '';
+    const prefix = getWorkspacePrefix(winId);
     const destAudioRel = `${prefix}songs/${newId}/audio${audioExt}`;
     await fsp.writeFile(resolveSafeStoragePath(destAudioRel, winId), await audioEntry.async('nodebuffer'));
 
@@ -884,33 +901,42 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'presentation:start',
-    (_event, payload: PresentationPayload, preferredDisplayId?: number | null) => {
-      return openOrUpdateOutputWindow(payload, preferredDisplayId);
+    (event, payload: PresentationPayload, preferredDisplayId?: number | null) => {
+      const window = BrowserWindow.fromWebContents(event.sender);
+      if (!window || !activeMainWindows.has(window)) throw new Error('Start the presentation from a project window.');
+      if (presentationOwner !== null && presentationOwner !== event.sender.id) {
+        throw new Error('The presentation is already controlled by another project window.');
+      }
+      presentationDisplayId = preferredDisplayId ?? null;
+      const result = openOrUpdateOutputWindow({ ...payload, isPresenting: true }, presentationDisplayId);
+      presentationOwner = event.sender.id;
+      return result;
     },
   );
 
-  ipcMain.handle('presentation:stop', () => {
+  ipcMain.handle('presentation:stop', (event) => {
+    if (presentationOwner === null) return;
+    if (presentationOwner !== event.sender.id) throw new Error('Stop the presentation from its project window.');
     if (latestPresentationPayload) {
       latestPresentationPayload = { ...latestPresentationPayload, isPresenting: false };
     }
     if (outputWindow && !outputWindow.isDestroyed()) {
       outputWindow.close();
-      outputWindow = null;
     }
   });
 
-  ipcMain.on('presentation:sync', (_event, payload: PresentationPayload) => {
+  ipcMain.on('presentation:sync', (event, payload: PresentationPayload) => {
+    if (presentationOwner !== event.sender.id || !outputWindow || outputWindow.isDestroyed()) return;
     latestPresentationPayload = {
       ...payload,
-      isPreviewFallback: outputWindow ? !outputWindow.isFullScreen() : payload.isPreviewFallback,
+      isPresenting: true,
+      isPreviewFallback: latestPresentationPayload?.isPreviewFallback ?? payload.isPreviewFallback,
     };
-    if (outputWindow && !outputWindow.isDestroyed()) {
-      outputWindow.webContents.send('presentation:update', latestPresentationPayload);
-    }
+    outputWindow.webContents.send('presentation:update', latestPresentationPayload);
   });
 
-  ipcMain.on('audio-visualizer-tick', (_event, payload: unknown) => {
-    if (outputWindow && !outputWindow.isDestroyed()) {
+  ipcMain.on('audio-visualizer-tick', (event, payload: unknown) => {
+    if (presentationOwner === event.sender.id && outputWindow && !outputWindow.isDestroyed()) {
       outputWindow.webContents.send('audio-visualizer-tick', payload);
     }
   });
@@ -952,7 +978,7 @@ function registerIpcHandlers(): void {
       const audioDestPath = path.join(songDir, audioDestName);
       await fsp.copyFile(input.audioSourcePath, audioDestPath);
 
-      const prefix = winId && winId > 1 ? `windows/win-${winId}/` : '';
+      const prefix = getWorkspacePrefix(winId);
       const song: SongPackage = {
         id,
         title: input.title.trim() || path.basename(input.audioSourcePath, ext),
@@ -1025,7 +1051,7 @@ function registerIpcHandlers(): void {
       wav.writeInt16LE(Math.round(clamped * 32767), 44 + i * 2);
     }
 
-    const prefix = winId && winId > 1 ? `windows/win-${winId}/` : '';
+    const prefix = getWorkspacePrefix(winId);
     const audioRel = `${prefix}songs/${id}/audio.wav`;
     await fsp.writeFile(resolveSafeStoragePath(audioRel, winId), wav);
 
@@ -1052,8 +1078,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle('songs:delete', async (event, songId: string) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     const winId = win?.id;
-    const prefix = winId && winId > 1 ? `windows/win-${winId}/songs/${songId}` : `songs/${songId}`;
+    const prefix = `${getWorkspacePrefix(winId)}songs/${songId}`;
     const safeDir = resolveSafeStoragePath(prefix, winId);
+    await pendingSongWrites.get(safeDir)?.catch(() => {});
     await fsp.rm(safeDir, { recursive: true, force: true });
   });
 
@@ -1126,7 +1153,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('bundle:export', async (event, songId: string) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     const winId = win?.id;
-    const prefix = winId && winId > 1 ? `windows/win-${winId}/songs/${songId}` : `songs/${songId}`;
+    const prefix = `${getWorkspacePrefix(winId)}songs/${songId}`;
     const songDir = resolveSafeStoragePath(prefix, winId);
     const songJsonPath = path.join(songDir, 'song.json');
     const raw = await fsp.readFile(songJsonPath, 'utf-8');
@@ -1230,9 +1257,6 @@ function registerIpcHandlers(): void {
   ipcMain.handle('project:export', async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     const winId = win?.id;
-    const songs = await listAllSongs(winId);
-    const settings = await readSettingsFromDisk(winId);
-
     const saveRes = await showSaveDialogFor(win, {
       title: 'Export Full Gifts Presenter Project Backup',
       defaultPath: `Gifts_Project_${new Date().toISOString().slice(0, 10)}.gifts.zip`,
@@ -1242,8 +1266,17 @@ function registerIpcHandlers(): void {
       return { canceled: true };
     }
 
+    await waitForWorkspaceWrites(winId);
+    const songs = await listAllSongs(winId);
+    const settings = await readSettingsFromDisk(winId);
     const zipBytes = await generateProjectZipBytes(songs, settings, winId);
-    await fsp.writeFile(saveRes.filePath, zipBytes);
+    const tempFile = `${saveRes.filePath}.${randomUUID()}.tmp`;
+    try {
+      await fsp.writeFile(tempFile, zipBytes);
+      await fsp.rename(tempFile, saveRes.filePath);
+    } finally {
+      await fsp.rm(tempFile, { force: true }).catch(() => {});
+    }
     return { canceled: false, filePath: saveRes.filePath, songCount: songs.length };
   });
 
@@ -1267,6 +1300,7 @@ function registerIpcHandlers(): void {
     const win = BrowserWindow.fromWebContents(event.sender);
     const winId = win?.id;
     const songsDir = getSongsDir(winId);
+    await waitForWorkspaceWrites(winId);
     await fsp.rm(songsDir, { recursive: true, force: true });
     await ensureStorageDirs(winId);
     return true;
@@ -1288,7 +1322,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('window:openNew', async (_event, params?: { initialZipPath?: string; isNewProject?: boolean }) => {
-    createMainWindow(params);
+    createMainWindow(params, true);
     return true;
   });
 
@@ -1320,7 +1354,7 @@ function registerIpcHandlers(): void {
       if (!f.isFile()) continue;
       const ext = path.extname(f.name).toLowerCase();
       const kind = ['.mp4', '.webm', '.mov'].includes(ext) ? 'video' : 'image';
-      const prefix = winId && winId > 1 ? `windows/win-${winId}/` : '';
+      const prefix = getWorkspacePrefix(winId);
       assets.push({
         id: `bg-${f.name}`,
         name: f.name,
@@ -1333,7 +1367,7 @@ function registerIpcHandlers(): void {
     for (const f of fontFiles) {
       if (!f.isFile()) continue;
       const base = path.basename(f.name, path.extname(f.name));
-      const prefix = winId && winId > 1 ? `windows/win-${winId}/` : '';
+      const prefix = getWorkspacePrefix(winId);
       assets.push({
         id: `font-${f.name}`,
         name: f.name,
@@ -1364,7 +1398,7 @@ function registerIpcHandlers(): void {
     const dest = path.join(getBackgroundsDir(winId), safeName);
     await fsp.copyFile(src, dest);
     const kind = ['.mp4', '.webm', '.mov'].includes(ext) ? 'video' : 'image';
-    const prefix = winId && winId > 1 ? `windows/win-${winId}/` : '';
+    const prefix = getWorkspacePrefix(winId);
     return {
       id: `bg-${safeName}`,
       name: safeName,
@@ -1390,7 +1424,7 @@ function registerIpcHandlers(): void {
     const dest = path.join(getFontsDir(winId), safeName);
     await fsp.copyFile(src, dest);
     const fontFamily = `SatsangFont_${baseSlug}`;
-    const prefix = winId && winId > 1 ? `windows/win-${winId}/` : '';
+    const prefix = getWorkspacePrefix(winId);
     return {
       id: `font-${safeName}`,
       name: safeName,
@@ -1493,10 +1527,11 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle('app:info', () => ({
+  ipcMain.handle('app:info', (event) => ({
     platform: process.platform,
     userDataDir: getStorageRoot(),
     powerSaveActive: powerSaveId !== null && powerSaveBlocker.isStarted(powerSaveId),
+    temporaryWorkspace: getWorkspacePrefix(BrowserWindow.fromWebContents(event.sender)?.id) !== '',
   }));
 }
 
@@ -1507,9 +1542,6 @@ app.whenReady().then(async () => {
   await ensureStorageDirs();
   registerMediaProtocol();
   registerIpcHandlers();
-
-  // Stage Safety: prevent display sleep while the Satsang Console is running
-  powerSaveId = powerSaveBlocker.start('prevent-display-sleep');
 
   screen.on('display-added', broadcastDisplays);
   screen.on('display-removed', broadcastDisplays);
@@ -1528,6 +1560,7 @@ app.on('window-all-closed', () => {
   if (powerSaveId !== null && powerSaveBlocker.isStarted(powerSaveId)) {
     powerSaveBlocker.stop(powerSaveId);
   }
+  powerSaveId = null;
   if (process.platform !== 'darwin') {
     app.quit();
   }

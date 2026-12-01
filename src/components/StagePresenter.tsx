@@ -17,7 +17,7 @@ import {
   Sparkles,
   Tv,
 } from 'lucide-react';
-import { resolveStageDisplayState } from '../shared/binarySearch';
+import { resolveStageDisplayState, toAudioTime, toLyricTime } from '../shared/binarySearch';
 import {
   DEFAULT_STYLE_CONFIG,
   toMediaUrl,
@@ -49,13 +49,14 @@ interface PrompterLineProgressBarProps {
   engineRef: React.RefObject<StageAudioEngine | null>;
   startTime: number;
   endTime: number;
+  offset?: number;
   isPlaying: boolean;
   glow?: boolean;
   heightClass?: string;
 }
 
 const PrompterLineProgressBar: React.FC<PrompterLineProgressBarProps> = React.memo(
-  ({ engineRef, startTime, endTime, isPlaying, glow = false, heightClass = 'h-1.5' }) => {
+  ({ engineRef, startTime, endTime, offset, isPlaying, glow = false, heightClass = 'h-1.5' }) => {
     const barRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
@@ -65,7 +66,7 @@ const PrompterLineProgressBar: React.FC<PrompterLineProgressBarProps> = React.me
       const update = () => {
         const engine = engineRef.current;
         if (engine && barRef.current) {
-          const t = engine.getCurrentTime();
+          const t = toLyricTime(engine.getCurrentTime(), offset);
           const pct = Math.min(100, Math.max(0, ((t - startTime) / duration) * 100));
           barRef.current.style.width = `${pct}%`;
         }
@@ -75,13 +76,10 @@ const PrompterLineProgressBar: React.FC<PrompterLineProgressBarProps> = React.me
       };
 
       update();
-      if (isPlaying) {
-        animId = requestAnimationFrame(update);
-      }
       return () => {
         if (animId) cancelAnimationFrame(animId);
       };
-    }, [engineRef, startTime, endTime, isPlaying]);
+    }, [engineRef, startTime, endTime, offset, isPlaying]);
 
     return (
       <div className={`w-full bg-white/5 ${heightClass} rounded-full overflow-hidden`}>
@@ -165,6 +163,8 @@ export const StagePresenter: React.FC = () => {
   const isBlank = usePresenterStore((s) => s.isBlank);
   const selectSong = usePresenterStore((s) => s.selectSong);
   const showToast = usePresenterStore((s) => s.showToast);
+  const [outputError, setOutputError] = useState(false);
+  const [reduceEffects, setReduceEffects] = useState(false);
 
   const activeSong = useMemo(
     () => songs.find((s) => s.id === activeSongId) ?? null,
@@ -231,6 +231,21 @@ export const StagePresenter: React.FC = () => {
   isPresentingRef.current = isPresenting;
   const isPreviewFallbackRef = useRef(isPreviewFallback);
   isPreviewFallbackRef.current = isPreviewFallback;
+  const stageStyle = useMemo<StyleConfig>(() => {
+    const style = activeSong?.styleConfig ?? DEFAULT_STYLE_CONFIG;
+    if (!reduceEffects) return style;
+    return {
+      ...style,
+      ...(style.backgroundType === 'video' ? {
+        backgroundType: DEFAULT_STYLE_CONFIG.backgroundType,
+        backgroundSrc: DEFAULT_STYLE_CONFIG.backgroundSrc,
+      } : {}),
+      musicAnimation: 'none',
+      harmonicWavesEnabled: false,
+    };
+  }, [activeSong?.styleConfig, reduceEffects]);
+  const stageStyleRef = useRef(stageStyle);
+  stageStyleRef.current = stageStyle;
 
   const currentLine = useMemo(() => {
     if (!activeSong || activeLineIndex < 0 || isMusicInterlude) return null;
@@ -244,9 +259,9 @@ export const StagePresenter: React.FC = () => {
 
   const timeUntilNext = useMemo(() => {
     if (!nextLine || currentTime <= 0) return null;
-    const diff = nextLine.startTime - currentTime;
+    const diff = nextLine.startTime - toLyricTime(currentTime, activeSong?.globalOffsetSeconds);
     return diff > 0 ? diff : 0;
-  }, [nextLine, currentTime]);
+  }, [nextLine, currentTime, activeSong?.globalOffsetSeconds]);
 
   const upcomingQueue = useMemo(() => {
     if (!activeSong) return [];
@@ -255,12 +270,13 @@ export const StagePresenter: React.FC = () => {
   }, [activeSong, activeLineIndex]);
 
   const emitPresentationIfChanged = useCallback((force = false) => {
+    if (!isPresentingRef.current) return;
     const song = activeSongRef.current;
     const idx = activeLineIdxRef.current;
     const isPlaying = isPlayingRef.current;
     const isInterlude = isMusicInterludeRef.current;
     const line = !isInterlude && song && idx >= 0 ? song.syncedLines[idx] ?? null : null;
-    const styleConfig = song?.styleConfig ?? DEFAULT_STYLE_CONFIG;
+    const styleConfig = stageStyleRef.current;
 
     const sig = JSON.stringify({
       isPresenting: isPresentingRef.current,
@@ -309,10 +325,7 @@ export const StagePresenter: React.FC = () => {
       emitPresentationIfChanged(true);
       showToast(`Stage audio error: ${msg}`, 'error');
     };
-
-    if (settings.audioSinkId) {
-      engine.setOutputDevice(settings.audioSinkId).catch(() => { });
-    }
+    engine.onOutputError = () => setOutputError(true);
 
     return () => {
       engine.dispose();
@@ -322,9 +335,21 @@ export const StagePresenter: React.FC = () => {
 
   // Apply output device sink changes
   useEffect(() => {
-    if (engineRef.current) {
-      engineRef.current.setOutputDevice(settings.audioSinkId).catch(() => { });
-    }
+    const engine = engineRef.current;
+    if (!engine) return;
+    let active = true;
+    const applyOutput = () => {
+      engine.setOutputDevice(settings.audioSinkId).then(
+        () => { if (active) setOutputError(false); },
+        () => { if (active) setOutputError(true); },
+      );
+    };
+    applyOutput();
+    navigator.mediaDevices?.addEventListener('devicechange', applyOutput);
+    return () => {
+      active = false;
+      navigator.mediaDevices?.removeEventListener('devicechange', applyOutput);
+    };
   }, [settings.audioSinkId]);
 
   // Load selected song cleanly
@@ -351,14 +376,19 @@ export const StagePresenter: React.FC = () => {
   // Emit when presentation status or saved style changes
   useEffect(() => {
     emitPresentationIfChanged(false);
-  }, [activeSong?.styleConfig, isBlank, isMusicInterlude, isPresenting, emitPresentationIfChanged]);
+  }, [stageStyle, isBlank, isMusicInterlude, isPresenting, emitPresentationIfChanged]);
 
   // Zero-latency 60fps rAF O(log N) binary search sync loop driving Window 2 & Console
   // Time state updates are throttled to 1Hz (whole seconds) so React does not re-render the 1000-line tree at 60fps
   useEffect(() => {
-    let rafId = 0;
+    let rafId: number | undefined;
+    const audio = engineRef.current?.getAudioElement();
+    const startClock = () => {
+      if (rafId === undefined) rafId = window.requestAnimationFrame(tick);
+    };
 
     const tick = () => {
+      rafId = undefined;
       const engine = engineRef.current;
       const song = activeSongRef.current;
 
@@ -372,7 +402,7 @@ export const StagePresenter: React.FC = () => {
             setCurrentTime(sec);
           }
 
-          const effectiveTime = t + (song.globalOffsetSeconds ?? 0);
+          const effectiveTime = toLyricTime(t, song.globalOffsetSeconds);
           const resolved = resolveStageDisplayState(song.syncedLines, effectiveTime);
 
           if (
@@ -388,11 +418,15 @@ export const StagePresenter: React.FC = () => {
         }
       }
 
-      rafId = window.requestAnimationFrame(tick);
+      if (engine && !engine.isPaused()) startClock();
     };
 
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
+    audio?.addEventListener('playing', startClock);
+    if (audio && !audio.paused) startClock();
+    return () => {
+      audio?.removeEventListener('playing', startClock);
+      if (rafId !== undefined) window.cancelAnimationFrame(rafId);
+    };
   }, [emitPresentationIfChanged]);
 
   const handleTogglePlayPause = useCallback(async () => {
@@ -411,14 +445,15 @@ export const StagePresenter: React.FC = () => {
       emitPresentationIfChanged(true);
     } else {
       try {
+        await engine.playWithFadeIn();
+        if (engineRef.current !== engine || activeSongRef.current?.id !== song.id || engine.isPaused()) return;
         setIsPlaying(true);
         isPlayingRef.current = true;
-        await engine.playWithFadeIn();
         const t = engine.getCurrentTime();
         const sec = Math.floor(t);
         lastClockSecRef.current = sec;
         setCurrentTime(sec);
-        const effectiveTime = t + (song.globalOffsetSeconds ?? 0);
+        const effectiveTime = toLyricTime(t, song.globalOffsetSeconds);
         const resolved = resolveStageDisplayState(song.syncedLines, effectiveTime);
         activeLineIdxRef.current = resolved.activeLineIndex;
         isMusicInterludeRef.current = resolved.isMusicInterlude;
@@ -427,6 +462,7 @@ export const StagePresenter: React.FC = () => {
         // CRITICAL: Force immediate presentation broadcast on play!
         emitPresentationIfChanged(true);
       } catch (err) {
+        if (engineRef.current !== engine || activeSongRef.current?.id !== song.id) return;
         setIsPlaying(false);
         isPlayingRef.current = false;
         showToast(`Playback failed: ${(err as Error).message}`, 'error');
@@ -435,20 +471,30 @@ export const StagePresenter: React.FC = () => {
   }, [showToast, emitPresentationIfChanged]);
 
   const handleSeekToLine = useCallback(
-    (idx: number) => {
+    async (idx: number) => {
       const engine = engineRef.current;
       const song = activeSongRef.current;
       if (!engine || !song) return;
       const target = song.syncedLines[idx];
       if (!target) return;
 
-      engine.seek(target.startTime);
-      const sec = Math.floor(target.startTime);
+      const cue = toAudioTime(target.startTime, song.globalOffsetSeconds);
+      engine.seek(cue);
+      const sec = Math.floor(cue);
       lastClockSecRef.current = sec;
       setCurrentTime(sec);
       if (engine.isPaused()) {
-        engine.playWithFadeIn().catch(() => { });
+        try {
+          await engine.playWithFadeIn();
+        } catch (err) {
+          if (engineRef.current === engine && activeSongRef.current?.id === song.id) {
+            showToast(`Playback failed: ${(err as Error).message}`, 'error');
+          }
+          return;
+        }
+        if (engineRef.current !== engine || activeSongRef.current?.id !== song.id || engine.isPaused()) return;
         setIsPlaying(true);
+        isPlayingRef.current = true;
       }
       activeLineIdxRef.current = idx;
       isMusicInterludeRef.current = false;
@@ -456,7 +502,7 @@ export const StagePresenter: React.FC = () => {
       setIsMusicInterlude(false);
       emitPresentationIfChanged(true);
     },
-    [emitPresentationIfChanged],
+    [emitPresentationIfChanged, showToast],
   );
 
   const handleReplayCurrentLine = useCallback(() => {
@@ -791,6 +837,7 @@ export const StagePresenter: React.FC = () => {
                           engineRef={engineRef}
                           startTime={currentLine.startTime}
                           endTime={currentLine.endTime}
+                          offset={activeSong?.globalOffsetSeconds}
                           isPlaying={isPlaying}
                           glow={true}
                         />
@@ -856,7 +903,7 @@ export const StagePresenter: React.FC = () => {
                   {/* 16:9 Screen Fit Viewport */}
                   <ProjectorMirror
                     currentLine={currentLine}
-                    styleConfig={activeSong?.styleConfig ?? DEFAULT_STYLE_CONFIG}
+                    styleConfig={stageStyle}
                     isBlank={isBlank}
                     isMusicInterlude={isMusicInterlude}
                   />
@@ -930,6 +977,7 @@ export const StagePresenter: React.FC = () => {
                         engineRef={engineRef}
                         startTime={currentLine.startTime}
                         endTime={currentLine.endTime}
+                        offset={activeSong?.globalOffsetSeconds}
                         isPlaying={isPlaying}
                         glow={false}
                         heightClass="h-2"
@@ -975,7 +1023,7 @@ export const StagePresenter: React.FC = () => {
                 <div className="hidden xl:block absolute bottom-4 right-4 w-48 aspect-video rounded-xl overflow-hidden border border-white/20 bg-black shadow-2xl z-20 pointer-events-none">
                   <SlideRenderer
                     activeLine={currentLine}
-                    styleConfig={activeSong?.styleConfig ?? DEFAULT_STYLE_CONFIG}
+                    styleConfig={stageStyle}
                     isBlank={isBlank}
                     isMusicInterlude={isMusicInterlude}
                     isPreview={true}
@@ -988,7 +1036,7 @@ export const StagePresenter: React.FC = () => {
                 <div className="flex-1 min-h-0 min-w-0 flex flex-col p-2 rounded-2xl border border-stage-border bg-[#090b10] overflow-hidden">
                   <ProjectorMirror
                     currentLine={currentLine}
-                    styleConfig={activeSong?.styleConfig ?? DEFAULT_STYLE_CONFIG}
+                    styleConfig={stageStyle}
                     isBlank={isBlank}
                     isMusicInterlude={isMusicInterlude}
                   />
@@ -1019,6 +1067,26 @@ export const StagePresenter: React.FC = () => {
 
       {/* Bottom Transport Dock: Full Stage Controls */}
       <div className="border-t border-stage-border bg-stage-panel/95 px-4 sm:px-6 py-2.5 shrink-0 select-none">
+        <div className="mx-auto mb-2 flex max-w-4xl justify-end">
+          <button type="button" aria-pressed={reduceEffects} className="text-xs text-slate-300 hover:text-white" onClick={() => setReduceEffects((value) => !value)}>
+            {reduceEffects ? 'Restore stage effects' : 'Reduce stage effects'}
+          </button>
+        </div>
+        {outputError && (
+          <div role="alert" className="mx-auto mb-2 flex max-w-4xl items-center justify-between gap-3 text-sm text-amber-300">
+            <span>The selected audio output is unavailable.</span>
+            <button type="button" className="underline" onClick={async () => {
+              const state = usePresenterStore.getState();
+              try {
+                await engineRef.current?.setOutputDevice('');
+                setOutputError(false);
+                await state.saveSettings({ ...state.settings, audioSinkId: '' });
+              } catch (err) {
+                showToast(`Could not switch audio output: ${(err as Error).message}`, 'error');
+              }
+            }}>Switch to Default Output</button>
+          </div>
+        )}
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"

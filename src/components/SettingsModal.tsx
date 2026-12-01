@@ -12,12 +12,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
   const displays = usePresenterStore((s) => s.displays);
   const saveSettings = usePresenterStore((s) => s.saveSettings);
   const showToast = usePresenterStore((s) => s.showToast);
+  const isPresenting = usePresenterStore((s) => s.isPresenting);
 
   const [audioSinkId, setAudioSinkId] = useState(settings.audioSinkId);
   const [preferredDisplayId, setPreferredDisplayId] = useState<number | null>(
     settings.preferredDisplayId,
   );
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
+  const [testingOutput, setTestingOutput] = useState(false);
   const [isRefreshingDisplays, setIsRefreshingDisplays] = useState(false);
   const [osGuideTab, setOsGuideTab] = useState<'auto' | 'mac' | 'windows'>('auto');
   const [platformInfo, setPlatformInfo] = useState<{
@@ -83,6 +85,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
       localAlignerCommand: settings.localAlignerCommand || '',
     });
     onClose();
+  };
+
+  const testAudioOutput = async () => {
+    setTestingOutput(true);
+    let context: (AudioContext & { setSinkId?: (id: string) => Promise<void> }) | undefined;
+    try {
+      context = new AudioContext();
+      await context.resume();
+      if (audioSinkId) {
+        if (!context.setSinkId) throw new Error('This system cannot select a separate output.');
+        await context.setSinkId(audioSinkId);
+      }
+      const tone = context.createOscillator();
+      const volume = context.createGain();
+      const now = context.currentTime;
+      volume.gain.setValueAtTime(0, now);
+      volume.gain.linearRampToValueAtTime(0.025, now + 0.03);
+      volume.gain.linearRampToValueAtTime(0, now + 0.4);
+      tone.connect(volume);
+      volume.connect(context.destination);
+      await new Promise<void>((resolve) => {
+        tone.addEventListener('ended', () => resolve(), { once: true });
+        tone.start(now);
+        tone.stop(now + 0.4);
+      });
+    } catch (err) {
+      showToast(`Could not test the selected audio output: ${(err as Error).message}`, 'error');
+    } finally {
+      await context?.close().catch(() => {});
+      setTestingOutput(false);
+    }
   };
 
   return (
@@ -220,7 +253,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
           <div className="space-y-2">
             <label className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
               <Volume2 className="h-4 w-4 text-emerald-400" />
-              Stage Audio Output Device (setSinkId)
+              Stage Audio Output Device
             </label>
             <select
               value={audioSinkId}
@@ -234,6 +267,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
                 </option>
               ))}
             </select>
+            <button type="button" disabled={testingOutput || isPresenting} onClick={() => void testAudioOutput()}
+              className="rounded-lg border border-stage-border px-3 py-1.5 text-xs text-slate-200 disabled:opacity-40">
+              {testingOutput ? 'Playing test tone…' : 'Test audio output'}
+            </button>
           </div>
 
           {/* Stage Safety Diagnostics */}

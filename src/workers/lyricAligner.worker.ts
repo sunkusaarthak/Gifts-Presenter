@@ -50,6 +50,12 @@ self.addEventListener('message', async (e: MessageEvent<WorkerAlignRequest>) => 
   if (!req || req.type !== 'ALIGN') return;
 
   const { id, audioPcm, rawLyrics, totalDuration, language, modelId } = req;
+  let peak = 0;
+  for (const sample of audioPcm) peak = Math.max(peak, Math.abs(sample));
+  if (peak > 1e-4) {
+    const gain = 0.89125 / peak;
+    for (let i = 0; i < audioPcm.length; i++) audioPcm[i] *= gain;
+  }
   const targetModel = modelId || 'Xenova/whisper-tiny';
 
   try {

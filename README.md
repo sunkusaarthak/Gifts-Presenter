@@ -8,7 +8,7 @@ A tremendous amount of care and effort goes into preparing and presenting musicâ
 
 1. **Import & Prepare Once**: Import your audio tracks, paste the verses, and synchronize the lyrics with an interactive waveform. All audio, timings, and visual styling are saved permanently into a single project file.
 2. **Present Seamlessly**: Connect to any external projector, TV, or stage display. The application automatically detects the external screen, delivers borderless, cursor-free projection to the audience, and provides gentle, responsive controls on your computer.
-3. **Completely Offline**: Operates 100% offline with zero external dependencies, ensuring reliable, uninterrupted presentations in halls, gatherings, or retreats.
+3. **Offline Presentation**. Playback and manual lyric sync work with local media. Whisper alignment downloads its model on first use and can run offline once that model is cached.
 4. **Customizable**: Every aspect of typography, background dimming, and serene instrumental visuals can be tailored for optimal clarity and contemplation.
 
 ---
@@ -20,8 +20,8 @@ Pre-compiled installers for Windows and macOS are available on the [Releases](..
 | Operating System | Package | Architecture | Setup Notes |
 | :--- | :--- | :--- | :--- |
 | **Windows** | [`Gifts-Presenter-Setup-1.0.0.exe`](../../releases/latest) | Windows 10 / 11 (64-bit NSIS Installer) | Run the setup file. If Windows SmartScreen appears, click **More info** and select **Run anyway**. |
-| **macOS (Apple Silicon)** | [`Gifts-Presenter-1.0.0-arm64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Apple Silicon (M1 / M2 / M3 / M4) | Open the DMG and drag **Gifts Presenter.app** into Applications. On first launch, right-click and choose **Open**. |
-| **macOS (Intel)** | [`Gifts-Presenter-1.0.0-x64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Intel (x64) | Open the DMG and drag **Gifts Presenter.app** into Applications. On first launch, right-click and choose **Open**. |
+| **macOS (Apple Silicon)** | [`Gifts-Presenter-1.0.0-arm64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Apple Silicon (arm64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
+| **macOS (Intel)** | [`Gifts-Presenter-1.0.0-x64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Intel (x64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
 
 ---
 

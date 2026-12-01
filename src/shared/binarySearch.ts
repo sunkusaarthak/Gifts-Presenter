@@ -1,5 +1,13 @@
 import type { SyncedLine } from './types';
 
+export function toLyricTime(audioTime: number, offset = 0): number {
+  return audioTime + offset;
+}
+
+export function toAudioTime(lyricTime: number, offset = 0): number {
+  return Math.max(0, lyricTime - offset);
+}
+
 /**
  * Deterministic O(log N) binary search over syncedLines (sorted ascending by startTime).
  * Returns the index of the active line where startTime <= currentTime < endTime,
