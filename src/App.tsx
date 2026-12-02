@@ -1,3 +1,4 @@
+import { selectAudienceDisplay } from './shared/displayRouting';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
@@ -92,6 +93,16 @@ export const App: React.FC = () => {
       // If event was already handled / prevented by timeline, skip whole UI zoom
       if (e.defaultPrevented) return;
 
+      const target = e.target as HTMLElement | null;
+      if (e.code === 'KeyB' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+          !target?.closest?.('input, textarea, select, [contenteditable="true"]')) {
+        const stage = usePresenterStore.getState();
+        if (stage.isPresenting && !e.repeat) {
+          e.preventDefault();
+          stage.setIsBlank(!stage.isBlank);
+        }
+        return;
+      }
       if (e.ctrlKey || e.metaKey) {
         if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd' || e.code === 'Equal') {
           e.preventDefault();
@@ -127,18 +138,10 @@ export const App: React.FC = () => {
     [songs, activeSongId],
   );
 
-  const externalDisplays = useMemo(
-    () => displays.filter((d) => !d.isPrimary),
-    [displays],
+  const targetExternal = useMemo(
+    () => selectAudienceDisplay(displays, settings.preferredDisplayId),
+    [displays, settings.preferredDisplayId],
   );
-
-  const targetExternal = useMemo(() => {
-    if (externalDisplays.length === 0) return null;
-    if (settings.preferredDisplayId != null) {
-      return externalDisplays.find((d) => d.id === settings.preferredDisplayId) ?? externalDisplays[0];
-    }
-    return externalDisplays[0];
-  }, [externalDisplays, settings.preferredDisplayId]);
 
   const startPresentation = async (saveDraft: boolean) => {
     setChangingPresentation(true);
@@ -159,7 +162,7 @@ export const App: React.FC = () => {
         songTitle: song?.title ?? '',
         activeLine: null,
         styleConfig: song?.styleConfig ?? DEFAULT_STYLE_CONFIG,
-        isPreviewFallback: externalDisplays.length === 0,
+        isPreviewFallback: targetExternal === null,
       };
       const res = await window.satsangAPI.startPresentation(payload, settings.preferredDisplayId);
       setDraftChoice(false);

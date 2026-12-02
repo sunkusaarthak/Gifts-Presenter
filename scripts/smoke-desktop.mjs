@@ -38,10 +38,10 @@ async function waitFor(label, check) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-function evaluate(target, expression) {
+function rendererCommand(target, method, params) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(target.webSocketDebuggerUrl);
-    const timeout = setTimeout(() => finish(new Error(`Renderer command timed out: ${expression}`)), 15_000);
+    const timeout = setTimeout(() => finish(new Error(`Renderer command timed out: ${method}`)), 15_000);
     function finish(error, value) {
       clearTimeout(timeout);
       socket.close();
@@ -50,8 +50,7 @@ function evaluate(target, expression) {
     }
     socket.addEventListener('open', () => socket.send(JSON.stringify({
       id: 1,
-      method: 'Runtime.evaluate',
-      params: { expression, awaitPromise: true, returnByValue: true, userGesture: true },
+      method, params,
     })), { once: true });
     socket.addEventListener('error', () => finish(new Error('Could not connect to the application renderer')), { once: true });
     socket.addEventListener('message', ({ data }) => {
@@ -59,9 +58,36 @@ function evaluate(target, expression) {
       if (response.id !== 1) return;
       const exception = response.result?.exceptionDetails;
       const failure = response.error?.message ?? exception?.exception?.description ?? exception?.text;
-      finish(failure ? new Error(failure) : null, response.result?.result?.value);
+      finish(failure ? new Error(failure) : null, response.result);
     });
   });
+}
+
+async function evaluate(target, expression) {
+  const response = await rendererCommand(target, 'Runtime.evaluate', {
+    expression, awaitPromise: true, returnByValue: true, userGesture: true,
+  });
+  return response.result.value;
+}
+
+async function sampleAudiencePicture(audience) {
+  const { data } = await rendererCommand(audience, 'Page.captureScreenshot', { format: 'png' });
+  return evaluate(audience, `(async () => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + ${JSON.stringify(data)};
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    const slide = document.querySelector('.aspect-video').getBoundingClientRect();
+    return [0.25, 0.75].map((fraction) => {
+      const x = (slide.left + slide.width * fraction) * image.width / innerWidth;
+      const y = (slide.top + slide.height * 0.25) * image.height / innerHeight;
+      return Array.from(ctx.getImageData(x, y, 1, 1).data).slice(0, 3);
+    });
+  })()`);
 }
 
 try {
@@ -148,7 +174,7 @@ try {
   const displays = await evaluate(editor, 'window.satsangAPI.getDisplays()');
   assert(displays.length > 0, 'Electron could not find the runner display');
   const presentation = await evaluate(editor, `window.satsangAPI.startPresentation(${JSON.stringify(payload)})`);
-  assert.equal(presentation.isPreviewFallback, displays.every((display) => display.isPrimary));
+  assert.equal(presentation.isPreviewFallback, displays.every((display) => display.isConsoleDisplay));
   const audience = await waitFor('the audience window', () => findWindow('?window=output'));
   await waitFor('the lyric on the audience output', () => evaluate(audience, `
     document.body?.innerText.includes(${JSON.stringify(marker)})
@@ -159,6 +185,39 @@ try {
   await waitFor('the next lyric on the audience output', () => evaluate(audience, `
     document.body?.innerText.includes(${JSON.stringify(nextLine)})
   `));
+  const picPath = `songs/${song.id}/projector test चित्र.png`;
+  const testImage = await evaluate(editor, `(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 90;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(0, 0, 80, 90);
+    ctx.fillStyle = '#0000ff';
+    ctx.fillRect(80, 0, 80, 90);
+    return canvas.toDataURL('image/png').split(',')[1];
+  })()`);
+  await writeFile(join(info.userDataDir, picPath), Buffer.from(testImage, 'base64'));
+  const picture = {
+    ...nextPayload,
+    styleConfig: { ...song.styleConfig, backgroundType: 'image', backgroundSrc: picPath, backdropDim: 0 },
+  };
+  await evaluate(editor, `window.satsangAPI.syncPresentation(${JSON.stringify(picture)})`);
+  await waitFor('the decoded projector picture and completed transition', () => evaluate(audience, `
+    (() => {
+      const img = document.querySelector('img');
+      if (!img?.naturalWidth || img.parentElement.getAnimations().length) return false;
+      const slide = img.getBoundingClientRect();
+      const line = document.querySelector('.animate-slide-line');
+      return line && Math.abs(slide.width - slide.height * 16 / 9) < 1 &&
+        Math.abs(slide.width - Math.min(innerWidth, innerHeight * 16 / 9)) < 1 &&
+        Math.abs(parseFloat(getComputedStyle(line).fontSize) - slide.width * ${picture.styleConfig.fontSizeVw} / 100) < 1 &&
+        getComputedStyle(img.parentElement).opacity === '1';
+    })()
+  `));
+  const [left, right] = await sampleAudiencePicture(audience);
+  assert(left[0] > 220 && left[1] < 40 && left[2] < 40, 'Left side of the projected image should be red');
+  assert(right[2] > 220 && right[0] < 40 && right[1] < 40, 'Right side of the projected image should be blue');
   const updated = await evaluate(audience, 'window.satsangAPI.getLatestPresentation()');
   assert.equal(updated.isPreviewFallback, presentation.isPreviewFallback);
 
@@ -217,6 +276,18 @@ try {
   }
   await clickButton('Use saved timings');
   const live = await waitFor('the live audience window', () => findWindow('?window=output'));
+  await waitFor('the live audience slide', () => evaluate(live, `Boolean(document.querySelector('.aspect-video'))`));
+  const pressBlank = () => evaluate(editor, `window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', key: 'b' }))`);
+  await pressBlank();
+  await waitFor('a black audience picture', () => evaluate(live, `
+    getComputedStyle(document.elementFromPoint(innerWidth / 2, innerHeight / 2)).backgroundColor === 'rgb(0, 0, 0)' &&
+      window.satsangAPI.getLatestPresentation().then((state) => state.isBlank)
+  `));
+  assert.deepEqual(await sampleAudiencePicture(live), [[0, 0, 0], [0, 0, 0]]);
+  await pressBlank();
+  await waitFor('the restored presentation', () => evaluate(live, `
+    window.satsangAPI.getLatestPresentation().then((state) => !state.isBlank)
+  `));
   await clickButton('Reduce stage effects');
   await waitFor('reduced effects on the audience output', () => evaluate(live, `
     window.satsangAPI?.getLatestPresentation().then((state) => state?.styleConfig.musicAnimation === 'none')

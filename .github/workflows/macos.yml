@@ -49,11 +49,11 @@ jobs:
       - run: npm test
       - run: npm run build
 
-      - name: Package CI build
+      - name: Package the private tester app with an ad hoc signature
         if: ${{ !inputs.signed }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npx --no-install electron-builder --mac dmg zip --"$MAC_ARCH" --publish never
+        run: npx --no-install electron-builder --mac dmg zip --"$MAC_ARCH" --publish never -c.mac.sign=./scripts/sign-mac-test.cjs
 
       - name: Sign and notarize release build
         if: ${{ inputs.signed }}
@@ -90,8 +90,8 @@ jobs:
             executable="$app/Contents/MacOS/Gifts Presenter"
             test -x "$executable"
             lipo "$executable" -verify_arch "$native_arch"
+            codesign --verify --deep --strict --verbose=2 "$app"
             if [[ "$VERIFY_SIGNATURE" == true ]]; then
-              codesign --verify --deep --strict --verbose=2 "$app"
               xcrun stapler validate "$app"
               spctl --assess --type execute --verbose "$app"
             fi

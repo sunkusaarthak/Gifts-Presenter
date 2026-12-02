@@ -757,6 +757,13 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
       }
     };
 
+    const unsubscribeBlank = usePresenterStore.subscribe((next, previous) => {
+      if (next.isBlank !== previous.isBlank) {
+        isBlankRef.current = next.isBlank;
+        updateAudience(ws.getCurrentTime(), true);
+      }
+    });
+
     ws.on('play', () => {
       setIsPlaying(true);
       updateAudience(ws.getCurrentTime(), true);
@@ -848,6 +855,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
           timelineContainer.removeChild(timelineInnerEl);
         }
       } catch {}
+      unsubscribeBlank();
       wsRef.current = null;
       regionsPluginRef.current = null;
     };
@@ -3446,7 +3454,6 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
                       activeLine={liveStageState.isMusicInterlude ? null : livePreviewLine}
                       styleConfig={activeSong.styleConfig ?? DEFAULT_STYLE_CONFIG}
                       isMusicInterlude={liveStageState.isMusicInterlude}
-                      isPreview={true}
                     />
                   </div>
                   <div className="text-[11px] text-slate-400 flex items-center justify-between">

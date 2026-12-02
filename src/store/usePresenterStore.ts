@@ -285,12 +285,12 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
     const unsubDisplays = window.satsangAPI.onDisplaysChanged((displays) => {
       set((state) => ({
         displays,
-        isPreviewFallback: state.isPresenting && displays.every((display) => display.isPrimary),
+        isPreviewFallback: state.isPresenting && displays.every((display) => display.isConsoleDisplay),
       }));
     });
 
     const unsubClosed = window.satsangAPI.onPresentationClosed(() => {
-      set({ isPresenting: false, isPreviewFallback: false });
+      set({ isPresenting: false, isPreviewFallback: false, isBlank: false });
     });
 
     const unsubCloseRequest = window.satsangAPI?.onWindowRequestClose?.(async () => {

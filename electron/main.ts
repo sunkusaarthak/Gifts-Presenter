@@ -17,6 +17,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
+import { selectAudienceDisplay } from '../src/shared/displayRouting';
 import { normalizeSyncedLines } from '../src/shared/binarySearch';
 import {
   DEFAULT_STYLE_CONFIG,
@@ -204,27 +205,18 @@ function registerMediaProtocol(): void {
   });
 }
 
-function getAllDisplayInfos(): DisplayInfo[] {
+function getAllDisplayInfos(win: BrowserWindow | null): DisplayInfo[] {
   const primary = screen.getPrimaryDisplay();
+  const consoleId = win ? screen.getDisplayMatching(win.getBounds()).id : primary.id;
   return screen.getAllDisplays().map((d, idx) => ({
     id: d.id,
-    label: d.label || (d.id === primary.id ? 'Primary Stage Display' : `External Display ${idx + 1}`),
+    label: d.label || (d.internal ? 'Built-in Display' : `Display ${idx + 1}`),
     bounds: d.bounds,
     workArea: d.workArea,
     isPrimary: d.id === primary.id,
+    isConsoleDisplay: d.id === consoleId,
     scaleFactor: d.scaleFactor,
   }));
-}
-
-function pickTargetExternalDisplay(preferredDisplayId?: number | null): Electron.Display | null {
-  const primary = screen.getPrimaryDisplay();
-  const externals = screen.getAllDisplays().filter((d) => d.id !== primary.id);
-  if (externals.length === 0) return null;
-  if (preferredDisplayId != null) {
-    const preferred = externals.find((d) => d.id === preferredDisplayId);
-    if (preferred) return preferred;
-  }
-  return externals[0];
 }
 
 function getRendererEntryUrl(query?: string): { devUrl?: string; filePath?: string; search?: string } {
@@ -274,14 +266,19 @@ function createMainWindow(
   temporary = false,
 ): BrowserWindow {
   nativeTheme.themeSource = 'dark';
-  const primary = screen.getPrimaryDisplay();
+  const consoleScreen = screen.getAllDisplays().find((display) => display.internal) ?? screen.getPrimaryDisplay();
+  const area = consoleScreen.workArea;
+  const width = Math.min(1480, area.width);
+  const height = Math.min(920, area.height);
   const iconPath = getAppIconPath();
   const isMac = process.platform === 'darwin';
   const win = new BrowserWindow({
-    width: Math.min(1480, primary.workAreaSize.width),
-    height: Math.min(920, primary.workAreaSize.height),
-    minWidth: 1120,
-    minHeight: 700,
+    x: area.x + Math.floor((area.width - width) / 2),
+    y: area.y + Math.floor((area.height - height) / 2),
+    width,
+    height,
+    minWidth: Math.min(1120, width),
+    minHeight: Math.min(700, height),
     backgroundColor: '#08090c',
     title: 'Gifts Presenter',
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
@@ -309,6 +306,13 @@ function createMainWindow(
   }
 
   activeMainWindows.add(win);
+  let consoleDisplayId = screen.getDisplayMatching(win.getBounds()).id;
+  win.on('move', () => {
+    const id = screen.getDisplayMatching(win.getBounds()).id;
+    if (id === consoleDisplayId) return;
+    consoleDisplayId = id;
+    updateDisplaysForWindow(win);
+  });
   if (temporary) {
     temporaryWindowIds.add(win.id);
   }
@@ -376,10 +380,11 @@ function createMainWindow(
 }
 
 function openOrUpdateOutputWindow(
+  owner: BrowserWindow,
   payload: PresentationPayload,
   preferredDisplayId?: number | null,
 ): { isPreviewFallback: boolean } {
-  const externalDisplay = pickTargetExternalDisplay(preferredDisplayId);
+  const externalDisplay = selectAudienceDisplay(getAllDisplayInfos(owner), preferredDisplayId);
   const isPreviewFallback = externalDisplay === null;
   const previousWindow = outputWindow;
   const changedMode = latestPresentationPayload?.isPreviewFallback !== isPreviewFallback;
@@ -402,6 +407,7 @@ function openOrUpdateOutputWindow(
 
   if (externalDisplay) {
     outputWindow = new BrowserWindow({
+      focusable: false,
       x: externalDisplay.bounds.x,
       y: externalDisplay.bounds.y,
       width: externalDisplay.bounds.width,
@@ -433,6 +439,7 @@ function openOrUpdateOutputWindow(
   } else {
     // Single-Monitor Fallback: floating 16:9 preview window
     outputWindow = new BrowserWindow({
+      useContentSize: true,
       width: 960,
       height: 540,
       minWidth: 480,
@@ -489,16 +496,17 @@ function openOrUpdateOutputWindow(
   return { isPreviewFallback };
 }
 
+function updateDisplaysForWindow(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  win.webContents.send('displays:changed', getAllDisplayInfos(win));
+  if (win.webContents.id === presentationOwner && outputWindow && !outputWindow.isDestroyed() &&
+      latestPresentationPayload?.isPresenting) {
+    openOrUpdateOutputWindow(win, latestPresentationPayload, presentationDisplayId);
+  }
+}
+
 function broadcastDisplays(): void {
-  const displays = getAllDisplayInfos();
-  for (const win of activeMainWindows) {
-    if (!win.isDestroyed()) {
-      win.webContents.send('displays:changed', displays);
-    }
-  }
-  if (outputWindow && !outputWindow.isDestroyed() && latestPresentationPayload?.isPresenting) {
-    openOrUpdateOutputWindow(latestPresentationPayload, presentationDisplayId);
-  }
+  for (const win of activeMainWindows) updateDisplaysForWindow(win);
 }
 
 async function listAllSongs(winId?: number): Promise<SongPackage[]> {
@@ -897,7 +905,7 @@ function showSaveDialogFor(
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('displays:getAll', () => getAllDisplayInfos());
+  ipcMain.handle('displays:getAll', (event) => getAllDisplayInfos(BrowserWindow.fromWebContents(event.sender)));
 
   ipcMain.handle(
     'presentation:start',
@@ -908,7 +916,7 @@ function registerIpcHandlers(): void {
         throw new Error('The presentation is already controlled by another project window.');
       }
       presentationDisplayId = preferredDisplayId ?? null;
-      const result = openOrUpdateOutputWindow({ ...payload, isPresenting: true }, presentationDisplayId);
+      const result = openOrUpdateOutputWindow(window, { ...payload, isPresenting: true }, presentationDisplayId);
       presentationOwner = event.sender.id;
       return result;
     },
@@ -1441,7 +1449,13 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('settings:save', async (event, settings: AppSettings) => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    return writeSettingsToDisk(settings, win?.id);
+    const saved = await writeSettingsToDisk(settings, win?.id);
+    if (win && !win.isDestroyed() && presentationOwner === event.sender.id &&
+        presentationDisplayId !== saved.preferredDisplayId) {
+      presentationDisplayId = saved.preferredDisplayId;
+      updateDisplaysForWindow(win);
+    }
+    return saved;
   });
 
   ipcMain.handle(

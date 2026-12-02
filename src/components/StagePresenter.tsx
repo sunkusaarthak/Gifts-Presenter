@@ -147,7 +147,6 @@ const ProjectorMirror: React.FC<ProjectorMirrorProps> = React.memo(({
           styleConfig={styleConfig}
           isBlank={isBlank}
           isMusicInterlude={isMusicInterlude}
-          isPreview={true}
         />
       </div>
     </div>
@@ -1026,7 +1025,6 @@ export const StagePresenter: React.FC = () => {
                     styleConfig={stageStyle}
                     isBlank={isBlank}
                     isMusicInterlude={isMusicInterlude}
-                    isPreview={true}
                   />
                 </div>
               </div>

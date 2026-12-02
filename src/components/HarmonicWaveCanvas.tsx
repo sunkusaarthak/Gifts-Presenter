@@ -43,31 +43,31 @@ export const HarmonicWaveCanvas: React.FC<HarmonicWaveCanvasProps> = ({
     if (!ctx) return;
 
     let animId: number;
-    let cssWidth = 300;
-    let cssHeight = 64;
+    let cssWidth = 0;
+    let cssHeight = 0;
+    let lastFrame: number | undefined;
 
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
-        if (width > 0 && height > 0) {
-          cssWidth = width;
-          cssHeight = height;
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          canvas.width = Math.floor(width * dpr);
-          canvas.height = Math.floor(height * dpr);
-        }
+        cssWidth = width;
+        cssHeight = height;
       }
     });
 
     ro.observe(canvas);
 
-    const render = () => {
+    const render = (now: number) => {
       animId = requestAnimationFrame(render);
       if (cssWidth <= 0 || cssHeight <= 0) return;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const width = Math.max(1, Math.round(cssWidth * dpr));
+      const height = Math.max(1, Math.round(cssHeight * dpr));
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
       ctx.save();
-      ctx.scale(dpr, dpr);
+      ctx.scale(width / cssWidth, height / cssHeight);
       ctx.clearRect(0, 0, cssWidth, cssHeight);
 
       const tick = tickRef.current;
@@ -77,7 +77,9 @@ export const HarmonicWaveCanvas: React.FC<HarmonicWaveCanvasProps> = ({
       const treble = tick.treble || 0;
 
       // Gentle serene phase advance
-      phiRef.current += 0.025 + lowMid * 0.05 + bass * 0.03;
+      const frames = lastFrame === undefined ? 1 : Math.min(now - lastFrame, 100) * 60 / 1000;
+      phiRef.current += (0.025 + lowMid * 0.05 + bass * 0.03) * frames;
+      lastFrame = now;
       const phi = phiRef.current;
 
       const centerY = cssHeight / 2;

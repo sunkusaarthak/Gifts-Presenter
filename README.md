@@ -15,13 +15,33 @@ A tremendous amount of care and effort goes into preparing and presenting music�
 
 ## 1. Download & Installation
 
-Pre-compiled installers for Windows and macOS are available on the [Releases](../../releases/latest) page.
+Download the Windows installer or Mac tester DMG from [Releases](../../releases/latest).
 
 | Operating System | Package | Architecture | Setup Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows** | [`Gifts-Presenter-Setup-1.0.0.exe`](../../releases/latest) | Windows 10 / 11 (64-bit NSIS Installer) | Run the setup file. If Windows SmartScreen appears, click **More info** and select **Run anyway**. |
-| **macOS (Apple Silicon)** | [`Gifts-Presenter-1.0.0-arm64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Apple Silicon (arm64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
-| **macOS (Intel)** | [`Gifts-Presenter-1.0.0-x64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Intel (x64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
+| **Windows** | [`Gifts-Presenter-Setup-1.0.2.exe`](../../releases/latest) | Windows 10 / 11 (64-bit NSIS Installer) | Run the setup file. If Windows SmartScreen appears, click **More info** and select **Run anyway**. |
+| **macOS (Apple Silicon)** | [`Gifts-Presenter-1.0.2-arm64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Apple Silicon (arm64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
+| **macOS (Intel)** | [`Gifts-Presenter-1.0.2-x64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Intel (x64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
+
+### Install a private Mac test build
+
+Your test organizer will send a DMG. Choose **Apple menu → About This Mac**. If it lists an Apple chip, use the DMG ending in `arm64.dmg`. If it lists an Intel processor, use `x64.dmg`.
+
+1. Open the DMG in Finder and drag **Gifts Presenter** into **Applications**.
+2. Open **Applications → Gifts Presenter**. For a trusted private build, macOS may say it cannot verify the developer. If you expected this file from the organizer, use **System Settings → Privacy & Security → Open Anyway** if offered. For a **damaged** alert, send the organizer the DMG filename and a screenshot. [Apple’s guide to launch alerts](https://support.apple.com/en-us/102445)
+3. To test the audience picture, connect the projector as an extended display, load the demo song, and choose **Stage Console → Start Presentation**.
+
+### Run on your own MacBook from source
+
+Install Node.js 24 for your Mac, then open Terminal in the project folder (the folder containing `package.json`). Run these commands once, with an internet connection:
+
+```sh
+npm ci
+npm run build
+```
+
+Start Gifts Presenter with `npm start` from that folder, including on subsequent launches. Connect the projector as an extended display, then select **Stage Console → Start Presentation**. Running the project locally works without an Apple Developer ID.
+
 
 ---
 

@@ -45,7 +45,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
 
   if (!open) return null;
 
-  const externalDisplays = displays.filter((d) => !d.isPrimary);
+  const externalDisplays = displays.filter((d) => !d.isConsoleDisplay);
 
   const isSystemMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPod|iPad/i.test(navigator.userAgent);
@@ -57,7 +57,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
     try {
       const list = await window.satsangAPI.getDisplays();
       usePresenterStore.setState({ displays: list });
-      const ext = list.filter((d) => !d.isPrimary);
+      const ext = list.filter((d) => !d.isConsoleDisplay);
       if (ext.length > 0) {
         showToast(
           `Detected ${ext.length} external display(s) ready for presentation!`,

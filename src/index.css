@@ -131,8 +131,9 @@
   animation: auroraGlowPulse 5.2s ease-in-out infinite;
 }
 
-.stage-preview-container {
-  container-type: inline-size;
+@keyframes backgroundAppear {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .cursor-hidden,

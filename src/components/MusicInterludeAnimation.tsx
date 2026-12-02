@@ -1,14 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import type { MusicAnimationStyle } from '../shared/types';
+import { subscribeVisualizerTick } from '../utils/harmonicAudioAnalyzer';
 import { getLiveAudioFrequencies } from '../utils/audioVisualizerBus';
 import { HarmonicWaveCanvas } from './HarmonicWaveCanvas';
 
 interface MusicInterludeAnimationProps {
   variant?: MusicAnimationStyle;
   accentColor?: string;
-  isPreview?: boolean;
-  containerWidth?: number;
   scaleFactor?: number;
+  audition?: boolean;
 }
 
 /**
@@ -20,23 +20,21 @@ interface MusicInterludeAnimationProps {
 export const MusicInterludeAnimation: React.FC<MusicInterludeAnimationProps> = React.memo(({
   variant = 'lotus-pulse',
   accentColor = '#FCD34D',
-  isPreview = false,
-  containerWidth,
   scaleFactor = 1.0,
+  audition = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const u = isPreview ? 'cqw' : 'vw';
-  const scale = (val: number) => {
-    const effective = val * (scaleFactor ?? 1.0);
-    if (isPreview && containerWidth && containerWidth > 0) {
-      return `${(effective / 100) * containerWidth}px`;
-    }
-    return `${effective}${u}`;
-  };
+  const scale = (val: number) => `${val * scaleFactor}cqw`;
 
   useEffect(() => {
     if (variant === 'sacred-waves' || variant === 'none') return;
+
+    if (!audition) {
+      return subscribeVisualizerTick(({ bass, lowMid, vocal }) => {
+        containerRef.current?.style.setProperty('--music-energy', Math.max(bass, lowMid, vocal).toFixed(3));
+      });
+    }
 
     let animId: number;
 
@@ -66,7 +64,7 @@ export const MusicInterludeAnimation: React.FC<MusicInterludeAnimationProps> = R
 
     animId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(animId);
-  }, [variant]);
+  }, [variant, audition]);
 
   if (variant === 'none') return null;
 

@@ -54,6 +54,7 @@ export interface DisplayInfo {
   bounds: { x: number; y: number; width: number; height: number };
   workArea: { x: number; y: number; width: number; height: number };
   isPrimary: boolean;
+  isConsoleDisplay: boolean;
   scaleFactor: number;
 }
 

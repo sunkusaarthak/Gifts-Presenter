@@ -57,7 +57,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/macos.yml
     with:
-      signed: false
+      signed: ${{ vars.MAC_SIGNED_RELEASE == 'true' }}
     secrets:
       CSC_LINK: ${{ secrets.CSC_LINK }}
       CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
@@ -104,12 +104,12 @@ jobs:
             ## Gifts Presenter Release
 
             ### Windows
-            - **`Gifts-Presenter-Setup-1.0.0.exe`**: Full NSIS installer for Windows 10 / 11 (64-bit) with custom installation directory picker and optional shortcut toggles.
+            - **Windows setup executable**: Full NSIS installer for Windows 10 / 11 (64-bit) with custom installation directory picker and optional shortcut toggles.
 
             ### macOS (Apple Silicon & Intel)
-            - **`Gifts-Presenter-1.0.0-arm64.dmg`**: Native disk image for Apple Silicon (M1/M2/M3/M4). Drag and drop into Applications.
-            - **`Gifts-Presenter-1.0.0-x64.dmg`**: Native disk image for Intel Macs.
-            - **`Gifts-Presenter-1.0.0-arm64.zip`** & **`Gifts-Presenter-1.0.0-x64.zip`**: Standalone `.app` archives.
+            ${{ vars.MAC_SIGNED_RELEASE == 'true' && 'Choose the arm64 download for Apple Silicon or x64 for Intel.' || 'Private tester build with an ad hoc signature, without Apple notarization. Choose the arm64 DMG for Apple Silicon or the x64 DMG for Intel.' }}
+
+            Open the DMG, drag Gifts Presenter into Applications, eject the DMG, then open the app from Finder → Applications. If macOS cannot verify the developer and you trust this download, follow [Apple’s first-launch instructions](https://support.apple.com/en-us/102445). Report a damaged-app alert with the filename and macOS version.
 
             ### Included Bhajan Bundle
             - **`Gifts-Demo-Bhajan.zip`**: Authentic Prem Rawat devotional bhajans (*गोविंद* and *धागा*) pre-synced with verse-by-verse timings and stage styling.

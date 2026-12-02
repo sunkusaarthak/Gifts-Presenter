@@ -5,7 +5,7 @@ import { SlideRenderer } from './SlideRenderer';
 const INITIAL_PAYLOAD: PresentationPayload = {
   isPresenting: true,
   isBlank: false,
-  isMusicInterlude: true,
+  isMusicInterlude: false,
   songId: null,
   songTitle: '',
   activeLine: null,
@@ -23,18 +23,19 @@ export const OutputWindow: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    let receivedUpdate = false;
+    const unsub = window.satsangAPI.onPresentationUpdate((next) => {
+      receivedUpdate = true;
+      setPayload(next);
+    });
     window.satsangAPI
       .getLatestPresentation()
       .then((initial) => {
-        if (active && initial) {
+        if (active && !receivedUpdate && initial) {
           setPayload(initial);
         }
       })
       .catch(() => {});
-
-    const unsub = window.satsangAPI.onPresentationUpdate((next) => {
-      setPayload(next);
-    });
 
     return () => {
       active = false;
@@ -44,17 +45,18 @@ export const OutputWindow: React.FC = () => {
 
   return (
     <div
-      className={`w-screen h-screen overflow-hidden bg-black select-none ${
+      className={`w-screen h-screen grid place-items-center overflow-hidden bg-black select-none ${
         payload.isPreviewFallback ? '' : 'cursor-none cursor-hidden'
       }`}
     >
-      <SlideRenderer
-        activeLine={payload.activeLine}
-        styleConfig={payload.styleConfig}
-        isBlank={payload.isBlank}
-        isMusicInterlude={payload.isMusicInterlude}
-        isPreview={false}
-      />
+      <div className="aspect-video w-[min(100vw,177.777778vh)]">
+        <SlideRenderer
+          activeLine={payload.activeLine}
+          styleConfig={payload.styleConfig}
+          isBlank={payload.isBlank}
+          isMusicInterlude={payload.isMusicInterlude}
+        />
+      </div>
     </div>
   );
 };

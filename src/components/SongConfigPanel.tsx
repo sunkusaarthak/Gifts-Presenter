@@ -1027,11 +1027,10 @@ export const SongConfigPanel: React.FC<SongConfigPanelProps> = ({ song, onGoToSt
               {/* 16:9 Slide Renderer Display */}
               <div className="aspect-video w-full overflow-hidden rounded-2xl border border-stage-border/80 shadow-2xl bg-black">
                 <SlideRenderer
+                  audition={isAuditioning}
                   activeLine={previewMode === 'lyric' ? previewLine : null}
                   styleConfig={style}
-                  isBlank={previewMode === 'blank'}
                   isMusicInterlude={previewMode === 'music'}
-                  isPreview={true}
                 />
               </div>
 

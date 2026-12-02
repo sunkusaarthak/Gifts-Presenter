@@ -1,4 +1,3 @@
-import { registerAudioAnalyser } from './audioVisualizerBus';
 import {
   attachHarmonicAudioElement,
   detachHarmonicAudioElement,
@@ -16,7 +15,6 @@ export class StageAudioEngine {
   private ctx: AudioContext | null = null;
   private gainNode: GainNode | null = null;
   private sourceNode: MediaElementAudioSourceNode | null = null;
-  private analyserNode: AnalyserNode | null = null;
   private fadeTimer: number | null = null;
   private currentSinkId = '';
   private routedSinkId = '';
@@ -70,13 +68,8 @@ export class StageAudioEngine {
     this.gainNode = this.ctx.createGain();
     this.gainNode.gain.value = 1;
     this.sourceNode = getOrCreateMediaElementSource(this.ctx, this.audio);
-    this.analyserNode = this.ctx.createAnalyser();
-    this.analyserNode.fftSize = 1024;
-    this.analyserNode.smoothingTimeConstant = 0.8;
-    this.sourceNode.connect(this.analyserNode);
-    this.analyserNode.connect(this.gainNode);
+    this.sourceNode.connect(this.gainNode);
     this.gainNode.connect(this.ctx.destination);
-    registerAudioAnalyser(this.analyserNode);
     attachHarmonicAudioElement(this.audio, this.ctx);
   }
 
@@ -240,13 +233,11 @@ export class StageAudioEngine {
     this.audio.pause();
     this.audio.removeAttribute('src');
     this.audio.load();
-    registerAudioAnalyser(null);
     detachHarmonicAudioElement(this.audio);
     this.ctx?.close().catch(() => {});
     this.ctx = null;
     this.gainNode = null;
     this.sourceNode = null;
-    this.analyserNode = null;
   }
 }
 
