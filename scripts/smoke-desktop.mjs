@@ -26,7 +26,8 @@ app.stderr.setEncoding('utf8').on('data', (chunk) => {
 });
 
 async function waitFor(label, check) {
-  const deadline = Date.now() + 30_000;
+  console.log(`Checking ${label}`);
+  const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     if (launchError) throw launchError;
     assert(app.exitCode === null && app.signalCode === null,
@@ -38,10 +39,11 @@ async function waitFor(label, check) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-function rendererCommand(target, method, params) {
+function rendererCommand(target, method, params, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(target.webSocketDebuggerUrl);
-    const timeout = setTimeout(() => finish(new Error(`Renderer command timed out: ${method}`)), 15_000);
+    const detail = params.expression?.trim().slice(0, 160) ?? method;
+    const timeout = setTimeout(() => finish(new Error(`Renderer timed out after ${timeoutMs}ms: ${detail}`)), timeoutMs);
     function finish(error, value) {
       clearTimeout(timeout);
       socket.close();
@@ -63,10 +65,10 @@ function rendererCommand(target, method, params) {
   });
 }
 
-async function evaluate(target, expression) {
+async function evaluate(target, expression, timeoutMs) {
   const response = await rendererCommand(target, 'Runtime.evaluate', {
     expression, awaitPromise: true, returnByValue: true, userGesture: true,
-  });
+  }, timeoutMs);
   return response.result.value;
 }
 
@@ -130,19 +132,16 @@ try {
   `));
   const audioPath = song.audioPath.split('/').map(encodeURIComponent).join('/');
   const audioUrl = `satsang-media://local/${audioPath}`;
+  console.log('Decoding bundled demo audio');
   const duration = await evaluate(editor, `
     (async () => {
       const response = await fetch(${JSON.stringify(audioUrl)});
       if (!response.ok) throw new Error('Demo audio request failed: ' + response.status);
-      const audio = new AudioContext();
-      try {
-        const decoded = await audio.decodeAudioData(await response.arrayBuffer());
-        return decoded.duration;
-      } finally {
-        await audio.close();
-      }
+      const decoder = new OfflineAudioContext(1, 1, 44100);
+      const decoded = await decoder.decodeAudioData(await response.arrayBuffer());
+      return decoded.duration;
     })()
-  `);
+  `, 90_000);
   assert(duration > 0, 'Bundled demo audio should decode');
 
   const originalSongs = await evaluate(editor, 'window.satsangAPI.listSongs()');

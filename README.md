@@ -19,9 +19,9 @@ Download the Windows installer or Mac tester DMG from [Releases](../../releases/
 
 | Operating System | Package | Architecture | Setup Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows** | [`Gifts-Presenter-Setup-1.0.2.exe`](../../releases/latest) | Windows 10 / 11 (64-bit NSIS Installer) | Run the setup file. If Windows SmartScreen appears, click **More info** and select **Run anyway**. |
-| **macOS (Apple Silicon)** | [`Gifts-Presenter-1.0.2-arm64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Apple Silicon (arm64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
-| **macOS (Intel)** | [`Gifts-Presenter-1.0.2-x64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Intel (x64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
+| **Windows** | [`Gifts-Presenter-Setup-1.0.3.exe`](../../releases/latest) | Windows 10 / 11 (64-bit NSIS Installer) | Run the setup file. If Windows SmartScreen appears, click **More info** and select **Run anyway**. |
+| **macOS (Apple Silicon)** | [`Gifts-Presenter-1.0.3-arm64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Apple Silicon (arm64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
+| **macOS (Intel)** | [`Gifts-Presenter-1.0.3-x64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Intel (x64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
 
 ### Install a private Mac test build
 
