@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rename, rmdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rmdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -223,6 +223,23 @@ try {
   await evaluate(editor, 'window.satsangAPI.openNewWindow()');
   const otherProject = await waitFor('a second project window', () => findWindow('', editor.id));
   await waitFor('the second window preload', () => evaluate(otherProject, 'Boolean(window.satsangAPI)'));
+  // Exercise manual import separately from the bundled Load Demo shortcut.
+  const downloadedZip = join(profile, 'Downloaded demo.gifts.zip');
+  const fixture = new JSZip();
+  const projectJson = JSON.stringify({ songs: [{ ...song, audioPath: 'audio/demo.mp3' }] });
+  const demoAudio = await readFile(join(info.userDataDir, song.audioPath));
+  fixture.file('project.json', projectJson);
+  fixture.file('audio/demo.mp3', demoAudio);
+  await writeFile(downloadedZip, await fixture.generateAsync({ type: 'nodebuffer' }));
+  const extracted = join(profile, 'Downloaded demo.gifts');
+  await mkdir(join(extracted, 'audio'), { recursive: true });
+  await writeFile(join(extracted, 'project.json'), projectJson);
+  await writeFile(join(extracted, 'audio', 'demo.mp3'), demoAudio);
+  for (const source of [downloadedZip, extracted, join(extracted, 'project.json')]) {
+    const imported = await evaluate(otherProject, `window.satsangAPI.importProject(${JSON.stringify(source)})`);
+    assert.equal(imported.importedCount, 1);
+    assert(imported.songs.some((entry) => entry.title === song.title));
+  }
   await assert.rejects(evaluate(otherProject, `window.satsangAPI.startPresentation(${JSON.stringify(payload)})`), /another project window/);
   await assert.rejects(evaluate(otherProject, 'window.satsangAPI.stopPresentation()'), /its project window/);
   await evaluate(otherProject, `window.satsangAPI.syncPresentation(${JSON.stringify(payload)})`);

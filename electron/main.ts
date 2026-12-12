@@ -686,13 +686,80 @@ async function generateProjectZipBytes(
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
+const projectManifestNames = ['project.json', 'manifest.json', 'song.json'];
+
+async function loadProjectArchive(selectedPath: string): Promise<JSZip> {
+  const isFolder = (await fsp.stat(selectedPath)).isDirectory();
+  const selectedName = path.basename(selectedPath);
+  if (!isFolder && !projectManifestNames.includes(selectedName)) {
+    const bytes = await fsp.readFile(selectedPath);
+    try {
+      return await JSZip.loadAsync(bytes);
+    } catch (cause) {
+      throw new Error('Cannot read this ZIP. Choose a project archive or its extracted project folder.', { cause });
+    }
+  }
+
+  // Safari can expand a downloaded ZIP. Read only the files used by its manifest.
+  const root = await fsp.realpath(isFolder ? selectedPath : path.dirname(selectedPath));
+  const zip = new JSZip();
+  async function addFile(name: string): Promise<Buffer | null> {
+    const relative = name.replace(/\\/g, '/');
+    if (path.isAbsolute(relative) || relative.split('/').includes('..')) {
+      throw new Error('A project file points outside the selected folder.');
+    }
+    let target: string;
+    try {
+      target = await fsp.realpath(path.join(root, relative));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+    const withinRoot = path.relative(root, target);
+    if (withinRoot === '..' || withinRoot.startsWith('..' + path.sep) || path.isAbsolute(withinRoot)) {
+      throw new Error('A project file points outside the selected folder.');
+    }
+    if (!(await fsp.stat(target)).isFile()) throw new Error('Expected a project file: ' + name);
+    const data = await fsp.readFile(target);
+    zip.file(relative, data);
+    return data;
+  }
+
+  for (const name of isFolder ? projectManifestNames : [selectedName]) {
+    const bytes = await addFile(name);
+    if (!bytes) continue;
+    const manifest = JSON.parse(bytes.toString('utf8'));
+    const songs = name === 'project.json' ? manifest.songs : [manifest];
+    if (!Array.isArray(songs)) throw new Error('Project is missing its song list.');
+    for (const song of songs) {
+      const style = song?.styleConfig;
+      const background = ['image', 'video'].includes(style?.backgroundType) ? style.backgroundSrc : null;
+      for (const asset of [song?.audioPath, background, style?.fontAssetPath]) {
+        if (typeof asset === 'string' && asset && !/^https?:/i.test(asset) && !zip.file(asset)) {
+          await addFile(asset);
+        }
+      }
+    }
+    return zip;
+  }
+  throw new Error('Select the ZIP or the extracted folder containing project.json, manifest.json, or song.json.');
+}
+
+function projectOpenOptions(): Electron.OpenDialogOptions {
+  const mac = process.platform === 'darwin';
+  return {
+    title: mac ? 'Select a project ZIP or its extracted folder' : 'Select a project ZIP or an extracted project manifest',
+    properties: mac ? ['openFile', 'openDirectory'] : ['openFile'],
+    filters: mac ? undefined : [{ name: 'Project archives and manifests', extensions: ['zip', 'json'] }],
+  };
+}
+
 async function importProjectZipFile(
   zipFilePath: string,
   winId?: number,
 ): Promise<{ importedCount: number; songs: SongPackage[] }> {
   await ensureStorageDirs(winId);
-  const bytes = await fsp.readFile(zipFilePath);
-  const zip = await JSZip.loadAsync(bytes);
+  const zip = await loadProjectArchive(zipFilePath);
 
   const projectJsonFile = zip.file('project.json');
   if (projectJsonFile) {
@@ -1170,7 +1237,7 @@ function registerIpcHandlers(): void {
     const saveRes = await showSaveDialogFor(win, {
       title: 'Export Portable .satsang.zip Bundle',
       defaultPath: `${sanitizeFileSlug(song.title)}.satsang.zip`,
-      filters: [{ name: 'Satsang Song Bundle', extensions: ['satsang.zip', 'zip'] }],
+      filters: [{ name: 'Satsang Song Bundle', extensions: ['zip'] }],
     });
     if (saveRes.canceled || !saveRes.filePath) {
       return { canceled: true };
@@ -1223,11 +1290,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('bundle:import', async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     const winId = win?.id;
-    const res = await showOpenDialogFor(win, {
-      title: 'Import Portable .satsang.zip Bundle',
-      properties: ['openFile'],
-      filters: [{ name: 'Satsang Song Bundle', extensions: ['zip', 'satsang.zip'] }],
-    });
+    const res = await showOpenDialogFor(win, projectOpenOptions());
     if (res.canceled || res.filePaths.length === 0) return null;
     const result = await importProjectZipFile(res.filePaths[0], winId);
     return result.songs[result.songs.length - 1] ?? null;
@@ -1268,7 +1331,7 @@ function registerIpcHandlers(): void {
     const saveRes = await showSaveDialogFor(win, {
       title: 'Export Full Gifts Presenter Project Backup',
       defaultPath: `Gifts_Project_${new Date().toISOString().slice(0, 10)}.gifts.zip`,
-      filters: [{ name: 'Gifts Presenter Project (.gifts.zip)', extensions: ['gifts.zip', 'zip'] }],
+      filters: [{ name: 'Gifts Presenter Project (.gifts.zip)', extensions: ['zip'] }],
     });
     if (saveRes.canceled || !saveRes.filePath) {
       return { canceled: true };
@@ -1293,11 +1356,7 @@ function registerIpcHandlers(): void {
     const winId = win?.id;
     let targetPath = explicitFilePath;
     if (!targetPath) {
-      const res = await showOpenDialogFor(win, {
-        title: 'Import Full Gifts Presenter Project Backup',
-        properties: ['openFile'],
-        filters: [{ name: 'Gifts & Satsang Archives (.gifts.zip, .satsang.zip, .zip)', extensions: ['gifts.zip', 'satsang.zip', 'zip'] }],
-      });
+      const res = await showOpenDialogFor(win, projectOpenOptions());
       if (res.canceled || res.filePaths.length === 0) return null;
       targetPath = res.filePaths[0];
     }
@@ -1316,14 +1375,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('dialog:pickZip', async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    const res = await showOpenDialogFor(win, {
-      title: 'Select Project or Song Archive (.zip)',
-      properties: ['openFile'],
-      filters: [
-        { name: 'Gifts & Satsang Archives (.gifts.zip, .satsang.zip, .zip)', extensions: ['gifts.zip', 'satsang.zip', 'zip'] },
-        { name: 'All Files', extensions: ['*'] },
-      ],
-    });
+    const res = await showOpenDialogFor(win, projectOpenOptions());
     if (res.canceled || res.filePaths.length === 0) return null;
     const filePath = res.filePaths[0];
     return { filePath, fileName: path.basename(filePath) };

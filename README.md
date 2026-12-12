@@ -19,9 +19,9 @@ Download the Windows installer or Mac tester DMG from [Releases](../../releases/
 
 | Operating System | Package | Architecture | Setup Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows** | [`Gifts-Presenter-Setup-1.0.3.exe`](../../releases/latest) | Windows 10 / 11 (64-bit NSIS Installer) | Run the setup file. If Windows SmartScreen appears, click **More info** and select **Run anyway**. |
-| **macOS (Apple Silicon)** | [`Gifts-Presenter-1.0.3-arm64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Apple Silicon (arm64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
-| **macOS (Intel)** | [`Gifts-Presenter-1.0.3-x64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Intel (x64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
+| **Windows** | [`Gifts-Presenter-Setup-1.0.4.exe`](../../releases/latest) | Windows 10 / 11 (64-bit NSIS Installer) | Run the setup file. If Windows SmartScreen appears, click **More info** and select **Run anyway**. |
+| **macOS (Apple Silicon)** | [`Gifts-Presenter-1.0.4-arm64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Apple Silicon (arm64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
+| **macOS (Intel)** | [`Gifts-Presenter-1.0.4-x64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Intel (x64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
 
 ### Install a private Mac test build
 
@@ -50,7 +50,7 @@ Start Gifts Presenter with `npm start` from that folder, including on subsequent
 To explore the application immediately without manual setup:
 
 1. Locate the pre-bundled demo package at `demo-project/Gifts-Demo-Bhajan.zip` (also available directly in the application).
-2. Open Gifts Presenter.
+2. Open Gifts Presenter. To use a downloaded demo or saved backup, choose **Project → Import Project** and select the ZIP. If Finder shows an extracted folder, select the folder itself or the project manifest inside it.
 3. In the left **Library** panel, click **Load Demo** (or click **Project > Import Project (.gifts.zip)** and select `demo-project/Gifts-Demo-Bhajan.zip`).
 4. Two devotional bhajans (*गोविंद* with 50 synchronized verses and *धागा* with 36 synchronized verses) will load with pre-synchronized timings, serene stage styling, and sacred animations.
 5. In the top navigation bar, click **Stage Console**, then click **Start Presentation** to test fullscreen projection.
