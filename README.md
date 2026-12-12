@@ -19,9 +19,9 @@ Download the Windows installer or Mac tester DMG from [Releases](../../releases/
 
 | Operating System | Package | Architecture | Setup Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows** | [`Gifts-Presenter-Setup-1.0.4.exe`](../../releases/latest) | Windows 10 / 11 (64-bit NSIS Installer) | Run the setup file. If Windows SmartScreen appears, click **More info** and select **Run anyway**. |
-| **macOS (Apple Silicon)** | [`Gifts-Presenter-1.0.4-arm64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Apple Silicon (arm64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
-| **macOS (Intel)** | [`Gifts-Presenter-1.0.4-x64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Intel (x64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
+| **Windows** | [`Gifts-Presenter-Setup-1.0.5.exe`](../../releases/latest) | Windows 10 / 11 (64-bit NSIS Installer) | Run the setup file. If Windows SmartScreen appears, click **More info** and select **Run anyway**. |
+| **macOS (Apple Silicon)** | [`Gifts-Presenter-1.0.5-arm64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Apple Silicon (arm64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
+| **macOS (Intel)** | [`Gifts-Presenter-1.0.5-x64.dmg`](../../releases/latest) / [`.zip`](../../releases/latest) | Intel (x64) | Open the DMG, drag **Gifts Presenter.app** into Applications, then open it from Applications. |
 
 ### Install a private Mac test build
 
@@ -93,7 +93,9 @@ To explore the application immediately without manual setup:
 2. In Gifts Presenter, switch to **Stage Console**.
 3. Click **Start Presentation** (or press **F5**):
    - **Dual Displays**: A borderless, clean fullscreen presentation window automatically opens on the audience screen with the mouse cursor hidden.
-   - **Single Display**: A floating 16:9 preview window appears so you can rehearse without an external monitor.
+   - The audience picture fills the selected display. Photos and videos preserve their proportions and crop at the edges as needed. The console mirror follows the audience window when it changes size.
+   - Use **Refresh Displays** in Settings to redetect the projector and update the live output after connecting or moving a display.
+   - **Single Display**: A resizable floating preview window appears so you can rehearse without an external monitor.
 4. **Live Controls During Sessions**:
    - **Smooth Pause (Spacebar)**: When pausing to speak between verses, audio fades out smoothly over 700 milliseconds while the active lyric remains visible on screen, allowing the audience to reflect upon the words without an abrupt silence.
    - **Replay Active Verse (R)**: Instantly re-cues playback to the start of the current verse if a line is re-sung or spoken about.

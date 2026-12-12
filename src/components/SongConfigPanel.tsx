@@ -34,7 +34,7 @@ import {
   type MusicAnimationStyle,
   type SongPackage,
 } from '../shared/types';
-import { usePresenterStore } from '../store/usePresenterStore';
+import { selectSlideAspectRatio, usePresenterStore } from '../store/usePresenterStore';
 import { useUIStore } from '../store/useUIStore';
 import { registerAudioAnalyser } from '../utils/audioVisualizerBus';
 import { SlideRenderer } from './SlideRenderer';
@@ -45,6 +45,7 @@ interface SongConfigPanelProps {
 }
 
 export const SongConfigPanel: React.FC<SongConfigPanelProps> = ({ song, onGoToStage }) => {
+  const aspectRatio = usePresenterStore(selectSlideAspectRatio);
   const songs = usePresenterStore((s) => s.songs);
   const assets = usePresenterStore((s) => s.assets);
   const updateStyleConfig = usePresenterStore((s) => s.updateStyleConfig);
@@ -962,7 +963,7 @@ export const SongConfigPanel: React.FC<SongConfigPanelProps> = ({ song, onGoToSt
         </div>
       </div>
 
-      {/* Right Column: Live 16:9 Stage Screen Preview & Readiness Inspector */}
+      {/* Right Column: Live Stage Screen Preview & Readiness Inspector */}
       {!configPreviewCollapsed && (
         <>
           {/* Vertical Draggable Divider Handle */}
@@ -1024,8 +1025,8 @@ export const SongConfigPanel: React.FC<SongConfigPanelProps> = ({ song, onGoToSt
 
             {/* Preview Body (Scrollable) */}
             <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 slim-scrollbar">
-              {/* 16:9 Slide Renderer Display */}
-              <div className="aspect-video w-full overflow-hidden rounded-2xl border border-stage-border/80 shadow-2xl bg-black">
+              {/* Slide Renderer Display */}
+              <div style={{ aspectRatio }} className="w-full overflow-hidden rounded-2xl border border-stage-border/80 shadow-2xl bg-black">
                 <SlideRenderer
                   audition={isAuditioning}
                   activeLine={previewMode === 'lyric' ? previewLine : null}

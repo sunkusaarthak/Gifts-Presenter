@@ -1,3 +1,4 @@
+import { selectAudienceDisplay } from '../shared/displayRouting';
 import { create } from 'zustand';
 import { normalizeSyncedLines } from '../shared/binarySearch';
 import type {
@@ -19,6 +20,7 @@ interface PresenterState {
   activeSongId: string | null;
   mode: ConsoleMode;
   displays: DisplayInfo[];
+  outputAspectRatio: number | null;
   assets: MediaAsset[];
   settings: AppSettings;
   isPresenting: boolean;
@@ -88,6 +90,7 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
   activeSongId: null,
   mode: 'studio',
   displays: [],
+  outputAspectRatio: null,
   assets: [],
   settings: {
     audioSinkId: '',
@@ -246,6 +249,15 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
   clearToast: () => set({ toast: null }),
 
   initialize: async () => {
+    let receivedDisplayEvent = false;
+    const unsubDisplays = window.satsangAPI.onDisplaysChanged((displays) => {
+      receivedDisplayEvent = true;
+      set((state) => ({
+        displays,
+        isPreviewFallback: state.isPresenting && displays.every((display) => display.isConsoleDisplay),
+      }));
+    });
+
     set({ isLoading: true });
     try {
       const [songs, displays, assets, settings, platform] = await Promise.all([
@@ -271,7 +283,7 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
       set({
         songs,
         activeSongId: songs[0]?.id ?? null,
-        displays,
+        displays: receivedDisplayEvent ? get().displays : displays,
         assets,
         settings,
         syncDrafts,
@@ -282,15 +294,9 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
       get().showToast(`Initialization failed: ${(err as Error).message}`, 'error');
     }
 
-    const unsubDisplays = window.satsangAPI.onDisplaysChanged((displays) => {
-      set((state) => ({
-        displays,
-        isPreviewFallback: state.isPresenting && displays.every((display) => display.isConsoleDisplay),
-      }));
-    });
-
+    const unsubRatio = window.satsangAPI.onOutputAspectRatio((outputAspectRatio) => set({ outputAspectRatio }));
     const unsubClosed = window.satsangAPI.onPresentationClosed(() => {
-      set({ isPresenting: false, isPreviewFallback: false, isBlank: false });
+      set({ isPresenting: false, isPreviewFallback: false, isBlank: false, outputAspectRatio: null });
     });
 
     const unsubCloseRequest = window.satsangAPI?.onWindowRequestClose?.(async () => {
@@ -304,6 +310,7 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
 
     return () => {
       unsubDisplays?.();
+      unsubRatio();
       unsubClosed?.();
       unsubCloseRequest?.();
     };
@@ -595,3 +602,9 @@ export const usePresenterStore = create<PresenterState>((set, get) => ({
   setPlaybackState: (patch) => set((s) => ({ ...s, ...patch })),
 }));
 
+
+export function selectSlideAspectRatio(state: PresenterState): number {
+  if (state.isPresenting && state.outputAspectRatio) return state.outputAspectRatio;
+  const display = selectAudienceDisplay(state.displays, state.settings.preferredDisplayId);
+  return display && display.bounds.height > 0 ? display.bounds.width / display.bounds.height : 16 / 9;
+}

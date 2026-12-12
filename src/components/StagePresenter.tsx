@@ -25,7 +25,7 @@ import {
   type StyleConfig,
   type SyncedLine,
 } from '../shared/types';
-import { usePresenterStore } from '../store/usePresenterStore';
+import { selectSlideAspectRatio, usePresenterStore } from '../store/usePresenterStore';
 import { useUIStore } from '../store/useUIStore';
 import { StageAudioEngine } from '../utils/audioEngine';
 import { SlideRenderer } from './SlideRenderer';
@@ -38,6 +38,7 @@ function formatClock(sec: number): string {
 }
 
 interface ProjectorMirrorProps {
+  aspectRatio: number;
   currentLine: SyncedLine | null;
   styleConfig: StyleConfig;
   isBlank: boolean;
@@ -97,49 +98,22 @@ const PrompterLineProgressBar: React.FC<PrompterLineProgressBarProps> = React.me
 
 const ProjectorMirror: React.FC<ProjectorMirrorProps> = React.memo(({
   currentLine,
+  aspectRatio,
   styleConfig,
   isBlank,
   isMusicInterlude,
   className = '',
 }) => {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [dims, setDims] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-
-    const update = () => {
-      const cw = el.clientWidth;
-      const ch = el.clientHeight;
-      if (cw <= 0 || ch <= 0) return;
-      const targetRatio = 16 / 9;
-      let w = cw;
-      let h = w / targetRatio;
-      if (h > ch) {
-        h = ch;
-        w = h * targetRatio;
-      }
-      setDims({ width: Math.floor(w), height: Math.floor(h) });
-    };
-
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
   return (
     <div
-      ref={containerRef}
-      className={`flex-1 min-h-0 min-w-0 flex items-center justify-center p-1 overflow-hidden ${className}`}
+      className={`[container-type:size] flex-1 min-h-0 min-w-0 flex items-center justify-center p-1 overflow-hidden ${className}`}
     >
       <div
-        className="relative rounded-xl overflow-hidden border border-white/10 bg-black shadow-2xl shrink-0"
+        data-projector-mirror
+        className="relative rounded-xl overflow-hidden ring-1 ring-white/10 bg-black shadow-2xl shrink-0"
         style={{
-          width: dims.width > 0 ? `${dims.width}px` : '100%',
-          height: dims.height > 0 ? `${dims.height}px` : 'auto',
-          aspectRatio: '16 / 9',
+          width: `min(100cqw, ${aspectRatio * 100}cqh)`,
+          aspectRatio,
         }}
       >
         <SlideRenderer
@@ -154,6 +128,7 @@ const ProjectorMirror: React.FC<ProjectorMirrorProps> = React.memo(({
 });
 
 export const StagePresenter: React.FC = () => {
+  const aspectRatio = usePresenterStore(selectSlideAspectRatio);
   const songs = usePresenterStore((s) => s.songs);
   const activeSongId = usePresenterStore((s) => s.activeSongId);
   const settings = usePresenterStore((s) => s.settings);
@@ -696,7 +671,7 @@ export const StagePresenter: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setStageLayoutMode('split')}
-                  title="Split View: Dual prompter cards + Live 16:9 mirror side-by-side"
+                  title="Split View: Dual prompter cards + Live mirror side-by-side"
                   className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all ${
                     stageLayoutMode === 'split'
                       ? 'border border-amber-500/60 bg-amber-500/20 text-amber-300 font-bold shadow-[0_0_12px_rgba(245,185,66,0.2)]'
@@ -750,7 +725,7 @@ export const StagePresenter: React.FC = () => {
                 <span className="hidden md:inline">
                   {isPresenting
                     ? isPreviewFallback
-                      ? '16:9 Preview Active'
+                      ? 'Stage Preview Active'
                       : 'Audience Display Live'
                     : 'Audience Screen Idle'}
                 </span>
@@ -769,7 +744,7 @@ export const StagePresenter: React.FC = () => {
           {/* Main Stage Viewport (100% Zero-Scroll Viewport) */}
           <div className="flex-1 min-h-0 min-w-0 p-3 sm:p-3.5 overflow-hidden">
             {stageLayoutMode === 'split' ? (
-              /* Split View: Prompter Deck (Left) + 16:9 Live Output Mirror (Right) */
+              /* Split View: Prompter Deck (Left) + Live Output Mirror (Right) */
               <div className="h-full w-full flex flex-col md:flex-row gap-3 min-h-0 min-w-0 overflow-hidden">
                 {/* Left: Prompter Cards Stack */}
                 <div className="flex-1 min-h-0 min-w-0 flex flex-col gap-2.5 h-full overflow-hidden">
@@ -886,12 +861,12 @@ export const StagePresenter: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Right: LIVE 16:9 AUDIENCE OUTPUT MIRROR */}
+                {/* Right: LIVE AUDIENCE OUTPUT MIRROR */}
                 <div className="flex-1 min-h-0 min-w-0 flex flex-col h-full rounded-2xl border border-stage-border bg-[#090b10] p-3 shadow-xl overflow-hidden justify-between">
                   <div className="flex items-center justify-between pb-2 border-b border-stage-border/60 shrink-0 gap-2">
                     <span className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300 truncate">
                       <Tv className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                      <span className="truncate">Live 16:9 Projector Mirror</span>
+                      <span className="truncate">Live Projector Mirror</span>
                     </span>
 
                     <span className="font-mono text-[10px] text-slate-400 uppercase tracking-wider shrink-0 bg-white/5 px-2 py-0.5 rounded-md border border-white/10">
@@ -899,8 +874,9 @@ export const StagePresenter: React.FC = () => {
                     </span>
                   </div>
 
-                  {/* 16:9 Screen Fit Viewport */}
+                  {/* Screen Fit Viewport */}
                   <ProjectorMirror
+                    aspectRatio={aspectRatio}
                     currentLine={currentLine}
                     styleConfig={stageStyle}
                     isBlank={isBlank}
@@ -1018,8 +994,8 @@ export const StagePresenter: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Picture-in-Picture Mini 16:9 Mirror */}
-                <div className="hidden xl:block absolute bottom-4 right-4 w-48 aspect-video rounded-xl overflow-hidden border border-white/20 bg-black shadow-2xl z-20 pointer-events-none">
+                {/* Picture-in-Picture Mini Mirror */}
+                <div style={{ aspectRatio, width: `min(12rem, ${aspectRatio * 25}vh)` }} className="hidden xl:block absolute bottom-4 right-4 rounded-xl overflow-hidden border border-white/20 bg-black shadow-2xl z-20 pointer-events-none">
                   <SlideRenderer
                     activeLine={currentLine}
                     styleConfig={stageStyle}
@@ -1029,10 +1005,11 @@ export const StagePresenter: React.FC = () => {
                 </div>
               </div>
             ) : (
-              /* Mirror Focus: Maximized 16:9 Output Screen */
+              /* Mirror Focus: Maximized Output Screen */
               <div className="h-full w-full flex flex-col gap-2.5 min-h-0 min-w-0 overflow-hidden">
                 <div className="flex-1 min-h-0 min-w-0 flex flex-col p-2 rounded-2xl border border-stage-border bg-[#090b10] overflow-hidden">
                   <ProjectorMirror
+                    aspectRatio={aspectRatio}
                     currentLine={currentLine}
                     styleConfig={stageStyle}
                     isBlank={isBlank}

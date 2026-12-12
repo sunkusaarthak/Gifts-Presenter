@@ -17,7 +17,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
-import { selectAudienceDisplay } from '../src/shared/displayRouting';
+import { describeDisplays, selectAudienceDisplay } from '../src/shared/displayRouting';
 import { normalizeSyncedLines } from '../src/shared/binarySearch';
 import {
   DEFAULT_STYLE_CONFIG,
@@ -50,6 +50,7 @@ const temporaryWindowIds = new Set<number>();
 const closingAllowedWindows = new Set<number>();
 const initialDataByWindowId = new Map<number, { initialZipPath?: string; isNewProject?: boolean }>();
 let outputWindow: BrowserWindow | null = null;
+let outputDisplayId: number | null = null;
 let powerSaveId: number | null = null;
 let latestPresentationPayload: PresentationPayload | null = null;
 let presentationDisplayId: number | null = null;
@@ -207,16 +208,9 @@ function registerMediaProtocol(): void {
 
 function getAllDisplayInfos(win: BrowserWindow | null): DisplayInfo[] {
   const primary = screen.getPrimaryDisplay();
-  const consoleId = win ? screen.getDisplayMatching(win.getBounds()).id : primary.id;
-  return screen.getAllDisplays().map((d, idx) => ({
-    id: d.id,
-    label: d.label || (d.internal ? 'Built-in Display' : `Display ${idx + 1}`),
-    bounds: d.bounds,
-    workArea: d.workArea,
-    isPrimary: d.id === primary.id,
-    isConsoleDisplay: d.id === consoleId,
-    scaleFactor: d.scaleFactor,
-  }));
+  const consoleScreen = win ? screen.getDisplayMatching(win.getBounds()) : primary;
+  const liveId = win && win.webContents.id === presentationOwner ? outputDisplayId : null;
+  return describeDisplays(screen.getAllDisplays(), consoleScreen, primary.id, liveId);
 }
 
 function getRendererEntryUrl(query?: string): { devUrl?: string; filePath?: string; search?: string } {
@@ -306,13 +300,8 @@ function createMainWindow(
   }
 
   activeMainWindows.add(win);
-  let consoleDisplayId = screen.getDisplayMatching(win.getBounds()).id;
-  win.on('move', () => {
-    const id = screen.getDisplayMatching(win.getBounds()).id;
-    if (id === consoleDisplayId) return;
-    consoleDisplayId = id;
-    updateDisplaysForWindow(win);
-  });
+  win.on('move', scheduleDisplayRefresh);
+  win.on('resize', scheduleDisplayRefresh);
   if (temporary) {
     temporaryWindowIds.add(win.id);
   }
@@ -383,19 +372,26 @@ function openOrUpdateOutputWindow(
   owner: BrowserWindow,
   payload: PresentationPayload,
   preferredDisplayId?: number | null,
+  displays = getAllDisplayInfos(owner),
 ): { isPreviewFallback: boolean } {
-  const externalDisplay = selectAudienceDisplay(getAllDisplayInfos(owner), preferredDisplayId);
+  const externalDisplay = selectAudienceDisplay(displays, preferredDisplayId);
   const isPreviewFallback = externalDisplay === null;
   const previousWindow = outputWindow;
-  const changedMode = latestPresentationPayload?.isPreviewFallback !== isPreviewFallback;
+  const targetId = externalDisplay?.id ?? null;
 
   latestPresentationPayload = {
     ...payload,
     isPreviewFallback,
   };
 
-  if (previousWindow && !previousWindow.isDestroyed() && !changedMode) {
-    if (externalDisplay) previousWindow.setBounds(externalDisplay.bounds);
+  if (previousWindow && !previousWindow.isDestroyed() && outputDisplayId === targetId) {
+    if (externalDisplay) {
+      const bounds = previousWindow.getBounds();
+      const target = externalDisplay.bounds;
+      if (bounds.x !== target.x || bounds.y !== target.y || bounds.width !== target.width || bounds.height !== target.height) {
+        previousWindow.setBounds(target);
+      }
+    }
     previousWindow.webContents.send('presentation:update', latestPresentationPayload);
     if (!previousWindow.isVisible()) previousWindow.show();
     return { isPreviewFallback };
@@ -437,7 +433,7 @@ function openOrUpdateOutputWindow(
       outputWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
   } else {
-    // Single-Monitor Fallback: floating 16:9 preview window
+    // Single-Monitor Fallback: resizable preview window
     outputWindow = new BrowserWindow({
       useContentSize: true,
       width: 960,
@@ -448,7 +444,7 @@ function openOrUpdateOutputWindow(
       fullscreen: false,
       alwaysOnTop: true,
       autoHideMenuBar: true,
-      title: 'Audience Output — 16:9 Stage Preview',
+      title: 'Audience Output — Stage Preview',
       backgroundColor: '#000000',
       icon: iconPath,
       webPreferences: {
@@ -458,12 +454,12 @@ function openOrUpdateOutputWindow(
         backgroundThrottling: false,
       },
     });
-    outputWindow.setAspectRatio(16 / 9);
     if (iconPath && !isMac) {
       outputWindow.setIcon(iconPath);
     }
   }
 
+  outputDisplayId = targetId;
   const createdWindow = outputWindow;
   if (previousWindow && !previousWindow.isDestroyed()) previousWindow.close();
   const target = getRendererEntryUrl('window=output');
@@ -486,27 +482,30 @@ function openOrUpdateOutputWindow(
     if (latestPresentationPayload) {
       latestPresentationPayload = { ...latestPresentationPayload, isPresenting: false };
     }
-    for (const win of activeMainWindows) {
-      if (!win.isDestroyed()) {
-        win.webContents.send('presentation:closed');
-      }
-    }
+    if (!owner.isDestroyed()) owner.webContents.send('presentation:closed');
   });
 
   return { isPreviewFallback };
 }
 
-function updateDisplaysForWindow(win: BrowserWindow): void {
-  if (win.isDestroyed()) return;
-  win.webContents.send('displays:changed', getAllDisplayInfos(win));
+function updateDisplaysForWindow(win: BrowserWindow): DisplayInfo[] {
+  const displays = getAllDisplayInfos(win);
+  win.webContents.send('displays:changed', displays);
   if (win.webContents.id === presentationOwner && outputWindow && !outputWindow.isDestroyed() &&
       latestPresentationPayload?.isPresenting) {
-    openOrUpdateOutputWindow(win, latestPresentationPayload, presentationDisplayId);
+    openOrUpdateOutputWindow(win, latestPresentationPayload, presentationDisplayId, displays);
   }
+  return displays;
 }
 
-function broadcastDisplays(): void {
-  for (const win of activeMainWindows) updateDisplaysForWindow(win);
+let displayRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleDisplayRefresh(): void {
+  clearTimeout(displayRefreshTimer);
+  displayRefreshTimer = setTimeout(() => {
+    for (const win of activeMainWindows) {
+      if (!win.isDestroyed()) updateDisplaysForWindow(win);
+    }
+  }, 150);
 }
 
 async function listAllSongs(winId?: number): Promise<SongPackage[]> {
@@ -972,6 +971,10 @@ function showSaveDialogFor(
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('displays:refresh', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    return win && activeMainWindows.has(win) ? updateDisplaysForWindow(win) : getAllDisplayInfos(win);
+  });
   ipcMain.handle('displays:getAll', (event) => getAllDisplayInfos(BrowserWindow.fromWebContents(event.sender)));
 
   ipcMain.handle(
@@ -997,6 +1000,16 @@ function registerIpcHandlers(): void {
     }
     if (outputWindow && !outputWindow.isDestroyed()) {
       outputWindow.close();
+    }
+  });
+
+  ipcMain.on('presentation:aspectRatio', (event, ratio: number) => {
+    if (!outputWindow || event.sender !== outputWindow.webContents || !Number.isFinite(ratio) || ratio <= 0) return;
+    for (const owner of activeMainWindows) {
+      if (!owner.isDestroyed() && owner.webContents.id === presentationOwner) {
+        owner.webContents.send('presentation:aspectRatio', ratio);
+        break;
+      }
     }
   });
 
@@ -1609,9 +1622,9 @@ app.whenReady().then(async () => {
   registerMediaProtocol();
   registerIpcHandlers();
 
-  screen.on('display-added', broadcastDisplays);
-  screen.on('display-removed', broadcastDisplays);
-  screen.on('display-metrics-changed', broadcastDisplays);
+  screen.on('display-added', scheduleDisplayRefresh);
+  screen.on('display-removed', scheduleDisplayRefresh);
+  screen.on('display-metrics-changed', scheduleDisplayRefresh);
 
   createMainWindow();
 

@@ -25,7 +25,7 @@ export const MusicInterludeAnimation: React.FC<MusicInterludeAnimationProps> = R
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const scale = (val: number) => `${val * scaleFactor}cqw`;
+  const scale = (val: number) => `min(${val * scaleFactor}cqw, ${val * scaleFactor * 16 / 9}cqh)`;
 
   useEffect(() => {
     if (variant === 'sacred-waves' || variant === 'none') return;

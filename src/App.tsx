@@ -70,8 +70,10 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    let active = true;
     let cleanup: (() => void) | undefined;
     initialize().then((fn) => {
+      if (!active) { fn(); return; }
       cleanup = fn;
       // Check for window initial data (e.g. from open in new window or initial zip)
       window.satsangAPI?.getInitialWindowData?.().then(async (initData) => {
@@ -83,6 +85,7 @@ export const App: React.FC = () => {
       });
     });
     return () => {
+      active = false;
       cleanup?.();
     };
   }, [initialize, importProjectFromPath, newProject]);
@@ -170,7 +173,7 @@ export const App: React.FC = () => {
       setIsPresenting(true, res.isPreviewFallback);
       showToast(
         res.isPreviewFallback
-          ? 'No external display detected — opened 16:9 floating stage preview.'
+          ? 'No external display detected — opened floating stage preview.'
           : 'Audience Output Screen active on external display.',
         'success',
       );
@@ -365,7 +368,7 @@ export const App: React.FC = () => {
             title={
               targetExternal
                 ? `Audience Display: ${targetExternal.label} (${targetExternal.bounds.width}×${targetExternal.bounds.height})`
-                : 'Audience Output: Single Display (16:9 Floating Preview Fallback)'
+                : 'Audience Output: Single Display (Floating Preview Fallback)'
             }
             className={`hidden md:flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer ${
               targetExternal
@@ -375,7 +378,7 @@ export const App: React.FC = () => {
           >
             <Monitor className="h-3.5 w-3.5 shrink-0" />
             <span className="font-medium truncate max-w-[140px]">
-              {targetExternal ? `Ext: ${targetExternal.label}` : '16:9 Preview'}
+              {targetExternal ? `Ext: ${targetExternal.label}` : 'Floating Preview'}
             </span>
           </button>
 
@@ -503,7 +506,7 @@ export const App: React.FC = () => {
             <span className={targetExternal ? 'text-emerald-400' : 'text-slate-400'}>
               {targetExternal
                 ? `Ext: ${targetExternal.label} (${targetExternal.bounds.width}×${targetExternal.bounds.height})`
-                : 'Single Display (16:9 Fallback)'}
+                : 'Single Display (Floating Preview)'}
             </span>
           </div>
 

@@ -39,7 +39,7 @@ async function waitFor(label, check) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-function rendererCommand(target, method, params, timeoutMs = 30_000) {
+function rendererCommand(target, method, params, timeoutMs = 30_000, whileAttached) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(target.webSocketDebuggerUrl);
     const detail = params.expression?.trim().slice(0, 160) ?? method;
@@ -55,12 +55,18 @@ function rendererCommand(target, method, params, timeoutMs = 30_000) {
       method, params,
     })), { once: true });
     socket.addEventListener('error', () => finish(new Error('Could not connect to the application renderer')), { once: true });
-    socket.addEventListener('message', ({ data }) => {
+    socket.addEventListener('message', async ({ data }) => {
       const response = JSON.parse(data);
       if (response.id !== 1) return;
       const exception = response.result?.exceptionDetails;
       const failure = response.error?.message ?? exception?.exception?.description ?? exception?.text;
-      finish(failure ? new Error(failure) : null, response.result);
+      try {
+        if (failure) throw new Error(failure);
+        if (whileAttached) await whileAttached();
+        finish(null, response.result);
+      } catch (error) {
+        finish(error);
+      }
     });
   });
 }
@@ -83,7 +89,7 @@ async function sampleAudiencePicture(audience) {
     canvas.height = image.height;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(image, 0, 0);
-    const slide = document.querySelector('.aspect-video').getBoundingClientRect();
+    const slide = document.querySelector('[data-audience-slide]').getBoundingClientRect();
     return [0.25, 0.75].map((fraction) => {
       const x = (slide.left + slide.width * fraction) * image.width / innerWidth;
       const y = (slide.top + slide.height * 0.25) * image.height / innerHeight;
@@ -208,12 +214,26 @@ try {
       if (!img?.naturalWidth || img.parentElement.getAnimations().length) return false;
       const slide = img.getBoundingClientRect();
       const line = document.querySelector('.animate-slide-line');
-      return line && Math.abs(slide.width - slide.height * 16 / 9) < 1 &&
-        Math.abs(slide.width - Math.min(innerWidth, innerHeight * 16 / 9)) < 1 &&
-        Math.abs(parseFloat(getComputedStyle(line).fontSize) - slide.width * ${picture.styleConfig.fontSizeVw} / 100) < 1 &&
+      return line && Math.abs(slide.height - innerHeight) < 1 &&
+        Math.abs(slide.width - innerWidth) < 1 &&
+        Math.abs(parseFloat(getComputedStyle(line).fontSize) - Math.min(slide.width, slide.height * 16 / 9) * ${picture.styleConfig.fontSizeVw} / 100) < 1 &&
         getComputedStyle(img.parentElement).opacity === '1';
     })()
   `));
+  // Exercise the actual audience renderer at common projector sizes and in portrait.
+  for (const [width, height] of [[1024, 768], [1280, 800], [1920, 720], [720, 1280]]) {
+    await rendererCommand(audience, 'Emulation.setDeviceMetricsOverride', {
+      width, height, deviceScaleFactor: 1, mobile: false,
+    }, 60_000, () => waitFor(`audience output filling ${width}×${height}`, () => evaluate(audience, `
+      (() => {
+        const rect = document.querySelector('[data-audience-slide] img').getBoundingClientRect();
+        return rect.x === 0 && rect.y === 0 && rect.width === ${width} && rect.height === ${height};
+      })()
+    `)));
+  }
+  const refreshed = await evaluate(editor, 'window.satsangAPI.refreshDisplays()');
+  assert(refreshed.some((display) => display.isConsoleDisplay));
+  assert.equal((await findWindow('?window=output')).id, audience.id, 'Refresh should preserve an unchanged live window');
   const [left, right] = await sampleAudiencePicture(audience);
   assert(left[0] > 220 && left[1] < 40 && left[2] < 40, 'Left side of the projected image should be red');
   assert(right[2] > 220 && right[0] < 40 && right[1] < 40, 'Right side of the projected image should be blue');
@@ -292,7 +312,15 @@ try {
   }
   await clickButton('Use saved timings');
   const live = await waitFor('the live audience window', () => findWindow('?window=output'));
-  await waitFor('the live audience slide', () => evaluate(live, `Boolean(document.querySelector('.aspect-video'))`));
+  await waitFor('the live audience slide', () => evaluate(live, `Boolean(document.querySelector('[data-audience-slide]'))`));
+  await rendererCommand(live, 'Emulation.setDeviceMetricsOverride', {
+    width: 1024, height: 768, deviceScaleFactor: 1, mobile: false,
+  }, 60_000, () => waitFor('console mirror matching the 4:3 audience picture', () => evaluate(editor, `
+    (() => {
+      const rect = document.querySelector('[data-projector-mirror]')?.getBoundingClientRect();
+      return rect?.height > 0 && Math.abs(rect.width - rect.height * 4 / 3) < 1;
+    })()
+  `)));
   const pressBlank = () => evaluate(editor, `window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', key: 'b' }))`);
   await pressBlank();
   await waitFor('a black audience picture', () => evaluate(live, `

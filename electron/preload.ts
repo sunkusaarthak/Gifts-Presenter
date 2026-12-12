@@ -21,6 +21,9 @@ export interface CreateSongInput {
 export interface SatsangAPI {
   // Window & Display management
   getDisplays: () => Promise<DisplayInfo[]>;
+  refreshDisplays: () => Promise<DisplayInfo[]>;
+  reportOutputAspectRatio: (ratio: number) => void;
+  onOutputAspectRatio: (cb: (ratio: number) => void) => () => void;
   onDisplaysChanged: (cb: (displays: DisplayInfo[]) => void) => () => void;
   startPresentation: (payload: PresentationPayload, preferredDisplayId?: number | null) => Promise<{ isPreviewFallback: boolean }>;
   stopPresentation: () => Promise<void>;
@@ -97,6 +100,13 @@ export interface SatsangAPI {
 
 const api: SatsangAPI = {
   getDisplays: () => ipcRenderer.invoke('displays:getAll'),
+  refreshDisplays: () => ipcRenderer.invoke('displays:refresh'),
+  reportOutputAspectRatio: (ratio) => ipcRenderer.send('presentation:aspectRatio', ratio),
+  onOutputAspectRatio: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, ratio: number) => cb(ratio);
+    ipcRenderer.on('presentation:aspectRatio', listener);
+    return () => ipcRenderer.removeListener('presentation:aspectRatio', listener);
+  },
   onDisplaysChanged: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, displays: DisplayInfo[]) => cb(displays);
     ipcRenderer.on('displays:changed', listener);

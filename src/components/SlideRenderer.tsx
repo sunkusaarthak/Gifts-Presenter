@@ -86,7 +86,7 @@ function BackgroundLayer({ slot, incoming, onShown }: {
 
 /**
  * Shared Focused Slide Renderer used identically by Window 2 (Audience Output)
- * and Window 1's Live 16:9 Screen Mirror.
+ * and Window 1's Live Screen Mirror.
  * Features 800ms double-buffered background crossfade and 400ms line slide transition.
  */
 export const SlideRenderer: React.FC<SlideRendererProps> = React.memo(({
@@ -114,7 +114,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = React.memo(({
   const showMusicAnim = !isBlank && !showText && isMusicInterlude;
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-black select-none [container-type:inline-size]">
+    <div className="relative w-full h-full overflow-hidden bg-black select-none [container-type:size]">
       {layers.map((slot, index) => (
         <BackgroundLayer
           key={`${slot.type}::${slot.src}`}
@@ -144,7 +144,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = React.memo(({
             className="animate-slide-line max-w-full break-words whitespace-pre-line leading-[1.28]"
             style={{
               fontFamily: safeStyle.fontFamily,
-              fontSize: `${safeStyle.fontSizeVw}cqw`,
+              fontSize: `min(${safeStyle.fontSizeVw}cqw, ${safeStyle.fontSizeVw * 16 / 9}cqh)`,
               fontWeight: safeStyle.fontWeight,
               color: safeStyle.textColor,
               textShadow: safeStyle.textShadow,

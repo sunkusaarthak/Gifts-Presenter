@@ -22,6 +22,15 @@ export const OutputWindow: React.FC = () => {
   const [payload, setPayload] = useState<PresentationPayload>(INITIAL_PAYLOAD);
 
   useEffect(() => {
+    const reportSize = () => {
+      if (window.innerHeight > 0) window.satsangAPI.reportOutputAspectRatio(window.innerWidth / window.innerHeight);
+    };
+    reportSize();
+    window.addEventListener('resize', reportSize);
+    return () => window.removeEventListener('resize', reportSize);
+  }, []);
+
+  useEffect(() => {
     let active = true;
     let receivedUpdate = false;
     const unsub = window.satsangAPI.onPresentationUpdate((next) => {
@@ -45,11 +54,11 @@ export const OutputWindow: React.FC = () => {
 
   return (
     <div
-      className={`w-screen h-screen grid place-items-center overflow-hidden bg-black select-none ${
+      className={`w-screen h-screen overflow-hidden bg-black select-none ${
         payload.isPreviewFallback ? '' : 'cursor-none cursor-hidden'
       }`}
     >
-      <div className="aspect-video w-[min(100vw,177.777778vh)]">
+      <div data-audience-slide className="w-full h-full">
         <SlideRenderer
           activeLine={payload.activeLine}
           styleConfig={payload.styleConfig}

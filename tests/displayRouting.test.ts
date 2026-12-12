@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { selectAudienceDisplay } from '../src/shared/displayRouting';
+import { describeDisplays, selectAudienceDisplay } from '../src/shared/displayRouting';
 
 const laptop = { id: 2, isPrimary: false, isConsoleDisplay: true };
 const projector = { id: 1, isPrimary: true, isConsoleDisplay: false };
@@ -19,5 +19,31 @@ describe('audience display selection', () => {
 
   it('falls back to a floating preview when only the console remains', () => {
     expect(selectAudienceDisplay([laptop], projector.id)).toBeNull();
+  });
+});
+
+describe('refreshing the display list', () => {
+  function screen(id: number, x: number, width = 1600, height = 1000) {
+    const bounds = { x, y: 0, width, height };
+    return { id, bounds, workArea: bounds, label: '', scaleFactor: 1, internal: false };
+  }
+
+  const consoleScreen = screen(4, 0);
+  const external = screen(9, -1024, 1024, 768);
+  const tv = screen(12, 1600);
+  const route = (screens: ReturnType<typeof screen>[], owner = consoleScreen, preferred?: number) =>
+    selectAudienceDisplay(describeDisplays(screens, owner, consoleScreen.id, external.id), preferred);
+
+  it('keeps the live screen through reordering, rotation and a third display connecting', () => {
+    const rotated = screen(9, -768, 768, 1024);
+    expect(route([tv, consoleScreen, rotated])?.bounds).toEqual(rotated.bounds);
+    expect(route([tv, consoleScreen, rotated], consoleScreen, tv.id)?.id).toBe(tv.id);
+  });
+
+  it('reconciles unplugging, mirroring, moving the console and reconnecting', () => {
+    expect(route([consoleScreen, screen(7, 0), screen(-1, -20), screen(11, 800, 0)])).toBeNull();
+    expect(route([consoleScreen, tv], consoleScreen, external.id)?.id).toBe(tv.id);
+    expect(route([consoleScreen, tv, external], external, external.id)?.isConsoleDisplay).toBe(false);
+    expect(route([consoleScreen, tv, external], consoleScreen, external.id)?.id).toBe(external.id);
   });
 });

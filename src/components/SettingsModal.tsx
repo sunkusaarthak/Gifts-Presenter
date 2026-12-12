@@ -55,8 +55,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
   const handleRefreshDisplays = async () => {
     setIsRefreshingDisplays(true);
     try {
-      const list = await window.satsangAPI.getDisplays();
-      usePresenterStore.setState({ displays: list });
+      const list = await window.satsangAPI.refreshDisplays();
       const ext = list.filter((d) => !d.isConsoleDisplay);
       if (ext.length > 0) {
         showToast(
@@ -149,6 +148,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
               <option value="">
                 Auto-Select External Display ({externalDisplays.length} external detected)
               </option>
+              {preferredDisplayId != null && !externalDisplays.some((display) => display.id === preferredDisplayId) && (
+                <option value={preferredDisplayId} disabled>Saved display unavailable — using automatic selection</option>
+              )}
               {externalDisplays.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.label} — {d.bounds.width}x{d.bounds.height} (Scale {d.scaleFactor}x)
@@ -156,23 +158,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
               ))}
             </select>
 
+            <button
+              type="button"
+              disabled={isRefreshingDisplays}
+              onClick={handleRefreshDisplays}
+              className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500 hover:text-black transition-all cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${isRefreshingDisplays ? 'animate-spin' : ''}`} />
+              <span>{isRefreshingDisplays ? 'Scanning...' : 'Refresh Displays'}</span>
+            </button>
+
             {externalDisplays.length === 0 ? (
               <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200 space-y-2.5">
                 <div className="font-semibold text-amber-300 flex items-center justify-between">
-                  <span>Single Display Mode (16:9 Floating Preview Active)</span>
-                  <button
-                    type="button"
-                    disabled={isRefreshingDisplays}
-                    onClick={handleRefreshDisplays}
-                    className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500 hover:text-black transition-all cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`h-3 w-3 ${isRefreshingDisplays ? 'animate-spin' : ''}`} />
-                    <span>{isRefreshingDisplays ? 'Scanning...' : 'Refresh Displays'}</span>
-                  </button>
+                  <span>Single Display Mode (Floating Preview)</span>
                 </div>
 
                 <p className="text-slate-300 leading-relaxed">
-                  No external secondary display is currently connected. When you click <strong>Start Presentation</strong>, Gifts Presenter will open an aspect-ratio-locked floating 16:9 preview window on this screen so you can test and rehearse without a projector.
+                  No external secondary display is currently connected. When you click <strong>Start Presentation</strong>, Gifts Presenter will open a resizable floating preview window on this screen so you can test and rehearse without a projector.
                 </p>
 
                 {/* Connecting an External Projector Guidance */}
@@ -238,7 +241,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
                   )}
 
                   <p className="text-[11px] text-slate-400 pt-0.5">
-                    After connecting or switching to Extend, click <strong>Refresh Displays</strong> above and Gifts Presenter will detect your external screen immediately.
+                    After connecting or switching to Extend, click <strong>Refresh Displays</strong> and Gifts Presenter will detect your external screen immediately.
                   </p>
                 </div>
               </div>

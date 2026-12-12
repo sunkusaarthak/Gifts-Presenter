@@ -52,7 +52,7 @@ import {
   type StyleConfig,
   type SyncedLine,
 } from '../shared/types';
-import { usePresenterStore } from '../store/usePresenterStore';
+import { selectSlideAspectRatio, usePresenterStore } from '../store/usePresenterStore';
 import { useUIStore } from '../store/useUIStore';
 import appLogo from '../assets/logo.webp';
 import {
@@ -148,6 +148,7 @@ interface SyncStudioProps {
 }
 
 export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
+  const aspectRatio = usePresenterStore(selectSlideAspectRatio);
   const songs = usePresenterStore((s) => s.songs);
   const activeSongId = usePresenterStore((s) => s.activeSongId);
   const setSyncDraft = usePresenterStore((s) => s.setSyncDraft);
@@ -2854,7 +2855,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
               title={previewEnabled ? 'Hide Live Preview Panel' : 'Show Live Preview Panel'}
             >
               {previewEnabled ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-              {previewEnabled ? '16:9 Preview' : 'Preview Off'}
+              {previewEnabled ? 'Stage Preview' : 'Preview Off'}
             </button>
 
             {/* Dedicated Large Raw Lyrics Studio Modal Launcher */}
@@ -2998,7 +2999,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
         {/* Dedicated Manual Sync Command Deck (Stacked Mode: Horizontal Banner below Waveform) */}
         {manualSyncVisible && syncLayoutMode === 'stacked' && renderManualSyncDeck(false)}
 
-        {/* Main Workspace Split: Clean Scannable Lyric Sheet + Optional Live 16:9 Preview */}
+        {/* Main Workspace Split: Clean Scannable Lyric Sheet + Optional Live Stage Preview */}
         <div className="flex flex-1 min-h-0 overflow-hidden">
           {/* Side-by-Side Column: Manual Sync Deck */}
           {manualSyncVisible && syncLayoutMode === 'side-by-side' && (
@@ -3410,7 +3411,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
             )
           )}
 
-          {/* Right Side Pane: Live 16:9 Output Verification (Resizable & Collapsible) */}
+          {/* Right Side Pane: Live Output Verification (Resizable & Collapsible) */}
           {previewEnabled && (
             <>
               {/* Horizontal Resizer Handle between Center and Right Panel */}
@@ -3429,7 +3430,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      Live 16:9 Output Verification
+                      Live Output Verification
                     </span>
                     <div className="flex items-center gap-2">
                       <button
@@ -3449,7 +3450,7 @@ export const SyncStudio: React.FC<SyncStudioProps> = ({ onNewSong }) => {
                       </button>
                     </div>
                   </div>
-                  <div className="aspect-video w-full overflow-hidden rounded-xl border border-stage-border shadow-lg">
+                  <div style={{ aspectRatio }} className="w-full overflow-hidden rounded-xl border border-stage-border shadow-lg">
                     <SlideRenderer
                       activeLine={liveStageState.isMusicInterlude ? null : livePreviewLine}
                       styleConfig={activeSong.styleConfig ?? DEFAULT_STYLE_CONFIG}
