@@ -48,7 +48,10 @@ export interface SongPackage {
   updatedAt?: string;
 }
 
+export type MirrorStatus = 'mirrored' | 'independent' | 'unknown';
+
 export interface DisplayInfo {
+  mirrorStatus: MirrorStatus;
   id: number;
   label: string;
   bounds: { x: number; y: number; width: number; height: number };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeDisplays, selectAudienceDisplay } from '../src/shared/displayRouting';
+import { describeDisplays, displayNotice, selectAudienceDisplay } from '../src/shared/displayRouting';
 
 const laptop = { id: 2, isPrimary: false, isConsoleDisplay: true };
 const projector = { id: 1, isPrimary: true, isConsoleDisplay: false };
@@ -45,5 +45,26 @@ describe('refreshing the display list', () => {
     expect(route([consoleScreen, tv], consoleScreen, external.id)?.id).toBe(tv.id);
     expect(route([consoleScreen, tv, external], external, external.id)?.isConsoleDisplay).toBe(false);
     expect(route([consoleScreen, tv, external], consoleScreen, external.id)?.id).toBe(external.id);
+  });
+});
+
+describe('operator mirroring notice', () => {
+  const bounds = { x: 0, y: 0, width: 1920, height: 1080 };
+  const panel = { id: 1, label: 'Laptop', internal: true, bounds, workArea: bounds, scaleFactor: 1 };
+  it('warns about a duplicated console even with only one Electron desktop', () => {
+    const displays = describeDisplays([panel], panel, 1, null, 'mirrored');
+    expect(displayNotice(displays).detail).toContain('audience can see the console');
+    expect(selectAudienceDisplay(displays)).toBeNull();
+  });
+  it('retains a separate audience output in a mixed setup', () => {
+    const extra = { ...panel, id: 2, bounds: { ...bounds, x: 1920 } };
+    const displays = describeDisplays([panel, extra], panel, 1, null, 'mirrored');
+    expect(displayNotice(displays).mirrored).toBe(true);
+    expect(displayNotice(displays).detail).toContain('Some displays duplicate');
+    expect(selectAudienceDisplay(displays)?.id).toBe(2);
+  });
+  it('reports uncertainty after a failed query and distinguishes one visible desktop', () => {
+    expect(displayNotice(describeDisplays([panel], panel, 1, null)).label).toBe('Mirroring unconfirmed');
+    expect(displayNotice(describeDisplays([panel], panel, 1, null, 'independent')).label).toBe('One desktop visible');
   });
 });

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath, rename, rmdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import JSZip from 'jszip';
 
@@ -177,6 +177,13 @@ try {
     activeLine: { id: 'smoke-line', index: 0, startTime: 0, endTime: 10, text: marker },
   };
   const displays = await evaluate(editor, 'window.satsangAPI.getDisplays()');
+  if (appArgs.length === 0) {
+    const helper = join(dirname(resolve(executable)), process.platform === 'win32' ? 'display-mirroring.exe' : 'display-mirroring');
+    const nativeStatus = execFileSync(helper, { encoding: 'utf8', timeout: 5000 }).trim();
+    assert(['mirrored', 'independent', 'unknown'].includes(nativeStatus), 'Native display query must return a known status');
+    assert(displays.every((display) => display.mirrorStatus === nativeStatus), 'Renderer must receive the native mirroring status');
+    console.log('Packaged display query:', nativeStatus);
+  }
   assert(displays.length > 0, 'Electron could not find the runner display');
   const presentation = await evaluate(editor, `window.satsangAPI.startPresentation(${JSON.stringify(payload)})`);
   assert.equal(presentation.isPreviewFallback, displays.every((display) => display.isConsoleDisplay));

@@ -1,4 +1,4 @@
-import { selectAudienceDisplay } from './shared/displayRouting';
+import { displayNotice, selectAudienceDisplay } from './shared/displayRouting';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
@@ -141,6 +141,7 @@ export const App: React.FC = () => {
     [songs, activeSongId],
   );
 
+  const notice = displayNotice(displays);
   const targetExternal = useMemo(
     () => selectAudienceDisplay(displays, settings.preferredDisplayId),
     [displays, settings.preferredDisplayId],
@@ -173,9 +174,9 @@ export const App: React.FC = () => {
       setIsPresenting(true, res.isPreviewFallback);
       showToast(
         res.isPreviewFallback
-          ? 'No external display detected — opened floating stage preview.'
-          : 'Audience Output Screen active on external display.',
-        'success',
+          ? `Floating stage preview. ${displayNotice(usePresenterStore.getState().displays).detail}`
+          : notice.mirrored ? notice.detail : 'Audience Output Screen active on external display.',
+        res.isPreviewFallback || notice.mirrored ? 'info' : 'success',
       );
     } catch (err) {
       showToast(`Failed to launch presentation: ${(err as Error).message}`, 'error');
@@ -366,19 +367,19 @@ export const App: React.FC = () => {
             type="button"
             onClick={() => setSettingsOpen(true)}
             title={
-              targetExternal
+              targetExternal && !notice.mirrored
                 ? `Audience Display: ${targetExternal.label} (${targetExternal.bounds.width}×${targetExternal.bounds.height})`
-                : 'Audience Output: Single Display (Floating Preview Fallback)'
+                : notice.detail
             }
             className={`hidden md:flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer ${
-              targetExternal
+              targetExternal && !notice.mirrored
                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400'
                 : 'border-amber-500/35 bg-amber-500/10 text-amber-200 hover:border-amber-400'
             }`}
           >
             <Monitor className="h-3.5 w-3.5 shrink-0" />
             <span className="font-medium truncate max-w-[140px]">
-              {targetExternal ? `Ext: ${targetExternal.label}` : 'Floating Preview'}
+              {notice.mirrored || !targetExternal ? notice.label : `Ext: ${targetExternal.label}`}
             </span>
           </button>
 
@@ -506,7 +507,7 @@ export const App: React.FC = () => {
             <span className={targetExternal ? 'text-emerald-400' : 'text-slate-400'}>
               {targetExternal
                 ? `Ext: ${targetExternal.label} (${targetExternal.bounds.width}×${targetExternal.bounds.height})`
-                : 'Single Display (Floating Preview)'}
+                : notice.label}
             </span>
           </div>
 

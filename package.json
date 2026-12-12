@@ -1,6 +1,6 @@
 {
   "name": "gifts-presenter",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "private": true,
   "description": "Offline-first cross-platform desktop application for live music and synced-lyric presentations.",
   "author": "Gifts Presenter Team",
@@ -45,6 +45,7 @@
     "wait-on": "^8.0.1"
   },
   "build": {
+    "afterPack": "./scripts/package-display-helper.cjs",
     "appId": "org.gifts.presenter",
     "productName": "Gifts Presenter",
     "directories": {

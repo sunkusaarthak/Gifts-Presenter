@@ -8,7 +8,7 @@ import {
   protocol,
   screen,
 } from 'electron';
-import { exec } from 'node:child_process';
+import { exec, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -24,6 +24,7 @@ import {
   type AlignedWord,
   type AppSettings,
   type DisplayInfo,
+  type MirrorStatus,
   type MediaAsset,
   type PresentationPayload,
   type SongPackage,
@@ -206,11 +207,38 @@ function registerMediaProtocol(): void {
   });
 }
 
+let mirrorStatus: MirrorStatus = 'unknown';
+let mirrorProbe: Promise<void> | undefined;
+const runDisplayHelper = promisify(execFile);
+
+function refreshMirrorStatus(): Promise<void> {
+  if (mirrorProbe) return mirrorProbe;
+  const name = process.platform === 'win32' ? 'display-mirroring.exe' : 'display-mirroring';
+  const helper = path.join(app.isPackaged ? path.dirname(process.execPath) : __dirname, name);
+  mirrorProbe = (async () => {
+    let next: MirrorStatus = 'unknown';
+    try {
+      const { stdout } = await runDisplayHelper(helper, [], { windowsHide: true, timeout: 3000, maxBuffer: 1024 });
+      const result = stdout.trim();
+      if (result === 'mirrored' || result === 'independent') next = result;
+    } catch {
+      // Display queries can be unavailable on remote desktops or during a driver transition.
+    }
+    if (mirrorStatus !== next) {
+      mirrorStatus = next;
+      for (const win of activeMainWindows) {
+        if (!win.isDestroyed()) win.webContents.send('displays:changed', getAllDisplayInfos(win));
+      }
+    }
+  })().finally(() => { mirrorProbe = undefined; });
+  return mirrorProbe;
+}
+
 function getAllDisplayInfos(win: BrowserWindow | null): DisplayInfo[] {
   const primary = screen.getPrimaryDisplay();
   const consoleScreen = win ? screen.getDisplayMatching(win.getBounds()) : primary;
   const liveId = win && win.webContents.id === presentationOwner ? outputDisplayId : null;
-  return describeDisplays(screen.getAllDisplays(), consoleScreen, primary.id, liveId);
+  return describeDisplays(screen.getAllDisplays(), consoleScreen, primary.id, liveId, mirrorStatus);
 }
 
 function getRendererEntryUrl(query?: string): { devUrl?: string; filePath?: string; search?: string } {
@@ -971,11 +999,15 @@ function showSaveDialogFor(
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('displays:refresh', (event) => {
+  ipcMain.handle('displays:refresh', async (event) => {
+    await refreshMirrorStatus();
     const win = BrowserWindow.fromWebContents(event.sender);
     return win && activeMainWindows.has(win) ? updateDisplaysForWindow(win) : getAllDisplayInfos(win);
   });
-  ipcMain.handle('displays:getAll', (event) => getAllDisplayInfos(BrowserWindow.fromWebContents(event.sender)));
+  ipcMain.handle('displays:getAll', async (event) => {
+    await refreshMirrorStatus();
+    return getAllDisplayInfos(BrowserWindow.fromWebContents(event.sender));
+  });
 
   ipcMain.handle(
     'presentation:start',
@@ -1622,9 +1654,19 @@ app.whenReady().then(async () => {
   registerMediaProtocol();
   registerIpcHandlers();
 
-  screen.on('display-added', scheduleDisplayRefresh);
-  screen.on('display-removed', scheduleDisplayRefresh);
-  screen.on('display-metrics-changed', scheduleDisplayRefresh);
+  const topologyChanged = () => {
+    scheduleDisplayRefresh();
+    void refreshMirrorStatus();
+  };
+  screen.on('display-added', topologyChanged);
+  screen.on('display-removed', topologyChanged);
+  screen.on('display-metrics-changed', topologyChanged);
+  // Clone mode can change while Electron still reports exactly the same desktop.
+  const mirrorTimer = setInterval(() => {
+    if (activeMainWindows.size > 0 && app.isPackaged) void refreshMirrorStatus();
+  }, 10000);
+  mirrorTimer.unref();
+  app.once('will-quit', () => clearInterval(mirrorTimer));
 
   createMainWindow();
 

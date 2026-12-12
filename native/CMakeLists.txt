@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.15)
+project(display_mirroring LANGUAGES C)
+add_executable(display-mirroring display-mirroring.c)
+target_link_libraries(display-mirroring PRIVATE user32)
+set_property(TARGET display-mirroring PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)

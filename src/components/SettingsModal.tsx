@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Monitor, RefreshCw, ShieldCheck, Volume2, X } from 'lucide-react';
+import { displayNotice } from '../shared/displayRouting';
 import { usePresenterStore } from '../store/usePresenterStore';
 
 interface SettingsModalProps {
@@ -45,6 +46,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
 
   if (!open) return null;
 
+  const notice = displayNotice(displays);
   const externalDisplays = displays.filter((d) => !d.isConsoleDisplay);
 
   const isSystemMac =
@@ -56,18 +58,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
     setIsRefreshingDisplays(true);
     try {
       const list = await window.satsangAPI.refreshDisplays();
-      const ext = list.filter((d) => !d.isConsoleDisplay);
-      if (ext.length > 0) {
-        showToast(
-          `Detected ${ext.length} external display(s) ready for presentation!`,
-          'success',
-        );
-      } else {
-        showToast(
-          'Detected 1 display surface. If a projector is connected, change OS mode from Duplicate/Mirror to Extend.',
-          'info',
-        );
-      }
+      const status = displayNotice(list);
+      showToast(status.detail, status.mirrored || list.every((d) => d.isConsoleDisplay) ? 'info' : 'success');
     } catch (err) {
       showToast(`Failed to refresh displays: ${(err as Error).message}`, 'error');
     } finally {
@@ -146,7 +138,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
               className="w-full rounded-xl border border-stage-border bg-stage-bg px-3.5 py-2.5 text-sm text-white focus:border-amber-500 focus:outline-none"
             >
               <option value="">
-                Auto-Select External Display ({externalDisplays.length} external detected)
+                Auto-select audience output ({externalDisplays.length} separate desktops available)
               </option>
               {preferredDisplayId != null && !externalDisplays.some((display) => display.id === preferredDisplayId) && (
                 <option value={preferredDisplayId} disabled>Saved display unavailable — using automatic selection</option>
@@ -171,11 +163,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
             {externalDisplays.length === 0 ? (
               <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200 space-y-2.5">
                 <div className="font-semibold text-amber-300 flex items-center justify-between">
-                  <span>Single Display Mode (Floating Preview)</span>
+                  <span>{notice.label}</span>
                 </div>
 
                 <p className="text-slate-300 leading-relaxed">
-                  No external secondary display is currently connected. When you click <strong>Start Presentation</strong>, Gifts Presenter will open a resizable floating preview window on this screen so you can test and rehearse without a projector.
+                  {notice.detail} <strong>Start Presentation</strong> opens a floating preview on this desktop.
                 </p>
 
                 {/* Connecting an External Projector Guidance */}
@@ -247,7 +239,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
               </div>
             ) : (
               <p className="text-xs text-slate-400">
-                Detected {displays.length} total display(s). External output will run fullscreen, frameless, and always-on-top on your selected display.
+                {notice.detail} External output will run fullscreen, frameless, and always-on-top on your selected display.
               </p>
             )}
           </div>
