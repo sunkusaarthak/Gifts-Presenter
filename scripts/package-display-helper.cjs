@@ -11,6 +11,8 @@ module.exports = ({ appOutDir, arch, electronPlatformName, packager }) => {
     execFileSync('xcrun', ['clang', '-O2', '-arch', target === 'x64' ? 'x86_64' : target,
       '-mmacosx-version-min=11.0', path.join(native, 'display-mirroring.c'), '-framework', 'CoreGraphics',
       '-o', executable], { stdio: 'inherit' });
+    // Intel linkers can leave a new executable unsigned until the enclosing app is sealed.
+    execFileSync('codesign', ['--force', '--sign', '-', '--timestamp=none', executable], { stdio: 'inherit' });
   } else if (electronPlatformName === 'win32') {
     const output = path.join(appOutDir, 'display-mirroring.exe');
     const gcc = spawnSync('gcc', ['-dumpmachine'], { encoding: 'utf8', windowsHide: true });
